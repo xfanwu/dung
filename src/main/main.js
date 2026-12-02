@@ -791,6 +791,10 @@ function createProbeJob(url) {
   return job;
 }
 
+function ffmpegPath() {
+  return findFfmpeg(file('bin'));
+}
+
 async function runExtractorJob(job) {
   let binary = findYtDlp(settings.ytdlpPath, file('bin'));
   if (!binary) {
@@ -830,22 +834,37 @@ async function runExtractorJob(job) {
 
   const base = safeName([info.uploader, info.id].filter(Boolean).join('-') || info.id, 'video');
 
-  // SoundCloud and friends are audio-only; writing AAC bytes into a .mp4 name
-  // is technically valid but misleading.
-  const audioOnly = !info.vcodec || info.vcodec === 'none';
-  const out = `${base}.${audioOnly ? 'm4a' : 'mp4'}`;
+  // Only call it audio when yt-dlp says so: a missing vcodec (common for HLS,
+  // e.g. Pinterest) means "unknown", not "no picture".
+  const formats = Array.isArray(info.formats) ? info.formats : [];
+  const audioOnly =
+    info.vcodec === 'none' && !formats.some((f) => f.vcodec && f.vcodec !== 'none');
+  // The name shown while downloading; the real one comes from yt-dlp below.
+  // %(ext)s lets yt-dlp use the true extension; % in the title is escaped.
+  const shownExt = ffmpegPath() || !info.ext ? (audioOnly ? 'm4a' : 'mp4') : info.ext;
+  const out = `${base}.${shownExt}`;
+  const template = `${base.replace(/%/g, '%%')}.%(ext)s`;
 
   job.name = out;
   job.total = Number(info.filesize || info.filesize_approx || 0);
   job.status = 'active';
   broadcast(true);
 
+  let finalPath = '';
+  const recent = [];
   const child = startDownload(binary, {
     url: job.url,
     dir: job.dir,
-    out,
-    ffmpeg: findFfmpeg(file('bin')),
-    onLog: (line) => send('engine:log', line),
+    out: template,
+    ffmpeg: ffmpegPath(),
+    onFile: (filePath) => {
+      finalPath = filePath;
+    },
+    onLog: (line) => {
+      recent.push(line);
+      if (recent.length > 20) recent.shift();
+      send('engine:log', line);
+    },
     onProgress: (progress) => {
       job.percent = progress.percent;
       job.speed = progress.speed;
@@ -861,18 +880,27 @@ async function runExtractorJob(job) {
     job.child = null;
     if (job.cancelled) return;
 
-    const target = path.join(job.dir, out);
+    const target = [finalPath, path.join(job.dir, out)].find((candidate) => candidate && fs.existsSync(candidate));
 
-    if (code === 0 && fs.existsSync(target)) {
+    if (code === 0 && target) {
+      const name = path.basename(target);
       job.status = 'complete';
       job.percent = 100;
       job.path = target;
+      job.name = name;
       job.total = fs.statSync(target).size;
       trackActivity([{ gid: job.id, status: 'complete' }]);
-      recordHistory([{ gid: job.id, status: 'complete', path: target, dir: job.dir, name: out, totalLength: job.total, url: job.url }]);
+      recordHistory([{ gid: job.id, status: 'complete', path: target, dir: job.dir, name, totalLength: job.total, url: job.url }]);
     } else {
+      // Say what yt-dlp said, not just its exit code.
+      const said = [...recent].reverse().find((line) => /ERROR|WARNING|no video|not available/i.test(line));
       job.status = 'error';
-      job.error = `yt-dlp exited with code ${code}`;
+      job.error = said
+        ? said.replace(/^\[yt-dlp\]\s*/, '').replace(/^ERROR:\s*/, '')
+        : code === 0
+          ? 'The page had no video Dung could save.'
+          : `yt-dlp exited with code ${code}`;
+      writeLog(`[yt-dlp] failed (code ${code}); last output:\n${recent.join('\n')}`);
     }
 
     broadcast(true);

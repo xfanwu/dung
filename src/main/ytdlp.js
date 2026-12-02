@@ -195,7 +195,9 @@ function formatArgs(ffmpeg) {
  * @param {object} options
  * @param {(p: {percent: number, speed: number, eta: string, total: number}) => void} options.onProgress
  */
-function startDownload(binary, { url, dir, out, ffmpeg = null, onProgress, onLog }) {
+const FILE_MARK = 'DUNG_FILE:';
+
+function startDownload(binary, { url, dir, out, ffmpeg = null, onProgress, onLog, onFile }) {
   if (onLog) onLog(ffmpeg ? `[yt-dlp] merging best video+audio with ${ffmpeg}` : '[yt-dlp] no ffmpeg: using the best single file');
   const args = [
     '--no-playlist',
@@ -204,8 +206,15 @@ function startDownload(binary, { url, dir, out, ffmpeg = null, onProgress, onLog
     '--progress',
     ...formatArgs(ffmpeg),
     '--no-mtime',
+    // yt-dlp names the file itself (the real extension can differ from the
+    // guess, e.g. Pinterest's HLS streams), so ask it where the file ended up
+    // instead of assuming a name. --print implies --quiet; --progress above
+    // keeps the progress lines coming.
+    '--no-simulate',
+    '--print',
+    `after_move:${FILE_MARK}%(filepath)s`,
     '-o',
-    path.join(dir, out),
+    path.join(dir.replace(/%/g, '%%'), out),
   ];
 
   args.push(url);
@@ -226,6 +235,10 @@ function startDownload(binary, { url, dir, out, ffmpeg = null, onProgress, onLog
         continue;
       }
 
+      if (line.startsWith(FILE_MARK)) {
+        if (onFile) onFile(line.slice(FILE_MARK.length).trim());
+        continue;
+      }
       if (onLog && !/^\s*$/.test(line)) onLog(`[yt-dlp] ${line.trim()}`);
     }
   };

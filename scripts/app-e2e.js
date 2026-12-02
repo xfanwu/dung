@@ -485,6 +485,22 @@ async function main() {
   await u.ev(() => window.api.updateSettings({ suggestClipboard: true }));
   await u.clearAll();
 
+  // 20b. Video pages: the saved file is where yt-dlp says, whatever its extension
+  const fakeYtdlp = path.join(ROOT, 'scripts', 'fixtures', 'fake-yt-dlp.js');
+  if (!IS_WIN) {
+    await u.ev((p) => window.api.updateSettings({ ytdlpPath: p }), fakeYtdlp);
+    await u.paste('https://www.pinterest.com/pin/687854543117954142/');
+    await u.waitFor(() => (window.__items || []).some((i) => /687854543117954142/.test(i.name || '') && ['complete', 'error'].includes(i.status)), null, 20000).catch(() => {});
+    const pin = (await u.items()).find((i) => /687854543117954142/.test(i.name || ''));
+    check('a Pinterest video whose real extension differs still completes', pin && pin.status === 'complete' && files().includes('Fake%User-687854543117954142.webm'), JSON.stringify(pin && { s: pin.status, n: pin.name, e: pin.errorMessage }) + ' ' + JSON.stringify(files().filter((f) => /6878/.test(f))));
+    await u.paste('https://www.pinterest.com/pin/123456789000/');
+    await u.waitFor(() => (window.__items || []).some((i) => /123456789000/.test(i.name || '') && ['complete', 'error'].includes(i.status)), null, 20000).catch(() => {});
+    const empty = (await u.items()).find((i) => /123456789000/.test(i.name || ''));
+    check('yt-dlp succeeding without a file says why, not "exited with code 0"', empty && empty.status === 'error' && !/code 0/.test(empty.errorMessage || ''), JSON.stringify(empty && { s: empty.status, e: empty.errorMessage }));
+    await u.ev(() => window.api.updateSettings({ ytdlpPath: '' }));
+    await u.clearAll();
+  }
+
   // 21. DHT is bootstrapped; public trackers (opt-in) go to magnet links only
   const ariaArgs = execFileSync('ps', ['-eo', 'args']).toString().split('\n').find((l) => l.includes(ARIA2C) && l.includes('--enable-rpc')) || '';
   check('aria2 runs with DHT bootstrap nodes and a saved routing table',
