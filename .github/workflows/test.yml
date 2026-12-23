@@ -37,6 +37,9 @@ jobs:
       - name: Engine smoke test (real download through the bundled aria2)
         run: ARIA2C="$PWD/vendor/bin/aria2c" node scripts/smoke-engine.js
 
+      - name: Link routing test
+        run: npm run test:routing
+
       - name: UI flow test
         run: npm run test:ui
 

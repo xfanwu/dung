@@ -1,6 +1,6 @@
 {
   "name": "dung",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "private": true,
   "description": "Paste a link, it downloads. A tiny download manager with a pixel dung beetle, powered by a bundled aria2",
   "main": "src/main/main.js",
@@ -10,6 +10,7 @@
     "start": "electron .",
     "vendor": "node scripts/vendor-aria2.js",
     "dist": "node scripts/vendor-aria2.js && electron-builder --mac",
+    "test:routing": "node scripts/routing-test.js",
     "test:ui": "node scripts/ui-e2e.js",
     "test:app": "node scripts/app-e2e.js"
   },

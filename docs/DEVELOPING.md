@@ -112,24 +112,30 @@ feature that half-works and leaks an account, the app declines the link outright
 
 ## Supported sites
 
-Routing is by shape, not by a hand-maintained whitelist:
+yt-dlp is a whitelist (`SUPPORTED` in `src/main/ytdlp.js`), never the fallback. Everything else is a file
+until the server says it is a web page:
 
 | Input | Backend |
 |---|---|
-| Direct file, magnet | aria2 |
+| Magnet, known file extension (including model weights) | aria2 |
+| Hugging Face file (`/resolve/`, or its `/blob/` page) | aria2, on the `/resolve/` address, keeping the file's name |
 | X / Twitter status | built-in resolver, then aria2 |
-| TikTok, Instagram | yt-dlp |
-| SoundCloud, Streamable, Dailymotion, and anything else yt-dlp knows | yt-dlp, discovered by probing |
-| A link that is not a media page | yt-dlp probe fails, falls back to aria2 |
+| TikTok, Instagram, Vimeo, Facebook, Twitch, Bilibili, Pinterest, SoundCloud, Streamable, Dailymotion | yt-dlp |
+| Anything else, answered with a file (any type) | aria2 |
+| Anything else, answered with a web page | explained in the banner; tried with yt-dlp only if it is already installed, otherwise offered |
 | YouTube | declined with a dialog |
 
-An unknown link shows a *sniffing it out…* row immediately (looping beetle, cancellable) while the probe
-runs; it never looks like the button did nothing. After 12 seconds the row says the source is slow,
+For "anything else", `src/main/peek.js` reads only the response headers (HEAD, then GET before believing a
+link is just a page). A file name in `Content-Disposition` is passed to aria2, which misses some of them. If
+the answer is unclear (error, timeout, no type), the link goes to aria2, which reports the real problem.
+
+A link being checked or probed shows a *sniffing it out…* row immediately (looping beetle, cancellable); it
+never looks like the button did nothing. While yt-dlp probes, after 12 seconds the row says the source is slow,
 and at 45 seconds it gives up — real sites routinely take 25–30 seconds to answer, so cutting earlier
 would break them.
 
-Because the router asks yt-dlp instead of matching hostnames, new sites generally work without a code
-change. yt-dlp is downloaded on demand with one click ("Add video support"). Some sites serve
+To support another video site, add its hostname to `SUPPORTED`. yt-dlp itself is fetched the first time a
+listed site is used, or with one click ("Add video support") for other pages. Some sites serve
 picture and sound as separate streams; if [ffmpeg](https://ffmpeg.org/) happens to be on your
 machine, Dung uses it to merge the best of both, and otherwise it takes the best single file that
 already has both — so videos download either way, with nothing extra to install.
@@ -192,6 +198,7 @@ src/main/resolvers/x.js        turns x.com/twitter.com status URLs into direct M
 src/main/updater.js            GitHub Releases check, asset selection, download
 src/main/ytdlp.js              extractor backend for DASH sites (TikTok, Instagram, …)
 src/main/routing.js            decides aria2 vs resolver vs yt-dlp vs decline
+src/main/peek.js               file or web page? asks the server, headers only
 src/main/unsupported.js        sites the app declines, with a user-facing reason
 src/main/main.js               Electron main: window, IPC, settings/history, hdiutil verification
 src/main/preload.js            contextBridge API — the renderer gets no Node access

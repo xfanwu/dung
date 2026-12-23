@@ -18,6 +18,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+// The only sites that go to yt-dlp. Everything else is checked and handed to
+// aria2 (see routing.js), so an ordinary file never pulls in yt-dlp.
 const SUPPORTED = [
   /^https?:\/\/(?:www\.|vm\.)?tiktok\.com\//i,
   /^https?:\/\/(?:www\.)?instagram\.com\//i,
@@ -25,7 +27,12 @@ const SUPPORTED = [
   /^https?:\/\/(?:www\.|m\.)?facebook\.com\//i,
   /^https?:\/\/fb\.watch\//i,
   /^https?:\/\/(?:www\.)?twitch\.tv\//i,
-  /^https?:\/\/(?:www\.)?bilibili\.com\//i,
+  /^https?:\/\/(?:www\.|m\.)?bilibili\.com\//i,
+  /^https?:\/\/b23\.tv\//i,
+  /^https?:\/\/(?:www\.|m\.|on\.)?soundcloud\.com\//i,
+  /^https?:\/\/(?:www\.)?streamable\.com\//i,
+  /^https?:\/\/(?:www\.)?dailymotion\.com\//i,
+  /^https?:\/\/dai\.ly\//i,
   // Pinterest: every country domain (pinterest.com, .co.uk, .de, .com.au …)
   // and pin.it short links.
   /^https?:\/\/(?:[a-z]{2,3}\.)?pinterest\.(?:com|ca|ch|cl|de|dk|es|fr|ie|it|jp|nz|pt|se|at|co\.uk|co\.kr|com\.au|com\.mx)\//i,

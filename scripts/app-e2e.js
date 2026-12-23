@@ -51,6 +51,24 @@ function startServer() {
       res.writeHead(200, { 'Content-Length': SMALL.length });
       return res.end(SMALL);
     }
+    if (route === 'page') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><title>Just a page</title>');
+    }
+    if (route === 'cdn') {
+      // Like Hugging Face: redirects to a nameless address, and the real name
+      // is in a header aria2 can't read (trailing semicolon).
+      if (url.pathname !== '/cdn/5efed6ba104f') {
+        res.writeHead(302, { Location: '/cdn/5efed6ba104f' });
+        return res.end();
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': SMALL.length,
+        'Content-Disposition': `inline; filename*=UTF-8''%E6%A8%A1%E5%9E%8B.weird; filename="model.weird";`,
+      });
+      return res.end(SMALL);
+    }
     if (route === 'nolen') {
       // No Content-Length: size unknown until the end.
       res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
@@ -500,6 +518,38 @@ async function main() {
     await u.ev(() => window.api.updateSettings({ ytdlpPath: '' }));
     await u.clearAll();
   }
+
+  // 20c. Model weights are plain files: straight to aria2, no video probe
+  const sawProbe = [];
+  await win.exposeFunction('__probe', (x) => sawProbe.push(x));
+  await u.ev(() => window.api.onUpdate((x) => x.items.filter((i) => /weights/.test(i.name || '') && i.extractor).forEach((i) => window.__probe(i.name))));
+  await u.paste(`${base}/small/weights.safetensors`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === 'weights.safetensors' && i.status === 'complete'), null, 15000).catch(() => {});
+  check('model weights download directly, without the video helper', files().includes('weights.safetensors') && !sawProbe.length, JSON.stringify(sawProbe));
+  await u.clearAll();
+
+  // 20d. Any other file type works too: the server says what it is, and names it
+  await u.paste(`${base}/small/data.unheardof`);
+  await u.paste(`${base}/cdn/get?id=1`);
+  await u.waitFor(() => ['data.unheardof', '模型.weird'].every((n) => (window.__items || []).some((i) => i.name === n && i.status === 'complete')), null, 15000).catch(() => {});
+  check('an unknown file type downloads', files().includes('data.unheardof'));
+  check('a file behind a nameless redirect keeps its real name', files().includes('模型.weird'), JSON.stringify(files().filter((f) => /weird|5efed/.test(f))));
+
+  // 20e. A web page is not saved as a file, and never pulls in the video helper
+  const filesBefore = files().length;
+  await u.paste(`${base}/page/article`);
+  await sleep(1500);
+  const pageNote = await u.banner();
+  check('a web page is explained, not downloaded', Boolean(pageNote && /web page, not a file/i.test(pageNote.text)) && files().length === filesBefore, JSON.stringify(pageNote));
+  check('the video helper is not fetched on a guess', !fs.existsSync(path.join(home, '.config', 'dung', 'bin')));
+  if (!IS_WIN) {
+    await u.ev((p) => window.api.updateSettings({ ytdlpPath: p }), fakeYtdlp);
+    await u.paste(`${base}/page/4242`);
+    await u.waitFor(() => (window.__items || []).some((i) => /4242/.test(i.name || '') && i.status === 'complete'), null, 15000).catch(() => {});
+    check('a web page is tried as a video once the helper is there', files().some((f) => /4242\.webm$/.test(f)));
+    await u.ev(() => window.api.updateSettings({ ytdlpPath: '' }));
+  }
+  await u.clearAll();
 
   // 21. DHT is bootstrapped; public trackers (opt-in) go to magnet links only
   const ariaArgs = execFileSync('ps', ['-eo', 'args']).toString().split('\n').find((l) => l.includes(ARIA2C) && l.includes('--enable-rpc')) || '';

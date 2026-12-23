@@ -888,6 +888,7 @@ async function submit() {
     if (result && result.skipped && result.skipped.length) {
       showUnsupported();
     }
+    if (result && result.pages && result.pages.length) showPages(result.pages);
     const startedNothing = result && !(result.gids || []).length && !(result.jobs || []).length;
     if (startedNothing && result.already && result.already.length) {
       const have = result.already[0];
@@ -947,19 +948,33 @@ function showError(message) {
   clearTimeout(errorTimer);
   errorTimer = setTimeout(hideError, 8000);
 
-  const needsYtdlp = /yt-dlp not found/i.test(message);
-  if (needsYtdlp) {
-    $('#error-text').textContent = 'This link is a video page. Add free video support to save it.';
-  }
-  $('#install-ytdlp').hidden = !needsYtdlp;
+  $('#install-ytdlp').hidden = true; // only showPages() offers it
 }
 
 $('#error-reveal').addEventListener('click', () => {
   if (errorRevealPath) window.api.reveal(errorRevealPath);
 });
 
+// The link opens a web page, so there is no file to save. If the video helper
+// isn't here yet, offer it, then try the same links again.
+let pageUrls = [];
+
+function showPages(pages) {
+  const retry = pages.filter((page) => page.tryVideo).map((page) => page.url);
+  showError(
+    retry.length
+      ? 'That link is a web page, not a file. If there’s a video on it, add free video support and Dung will try again.'
+      : 'That link is a web page, not a file. Copy the link of the download button instead.'
+  );
+  pageUrls = retry;
+  $('#install-ytdlp').hidden = !retry.length;
+}
+
 $('#install-ytdlp').addEventListener('click', async () => {
   const button = $('#install-ytdlp');
+  const retry = pageUrls;
+  pageUrls = [];
+  clearTimeout(errorTimer); // keep the banner up while it installs
   button.disabled = true;
   button.textContent = 'Installing…';
   try {
@@ -967,6 +982,10 @@ $('#install-ytdlp').addEventListener('click', async () => {
     if (result.ok) {
       $('#error-banner').hidden = true;
       state.settings.ytdlpPath = result.binary;
+      if (retry.length) {
+        const added = await window.api.add(retry, {});
+        if (added && added.pages && added.pages.length) showPages(added.pages);
+      }
     } else {
       $('#error-text').textContent = result.error;
     }

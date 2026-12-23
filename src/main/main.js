@@ -18,7 +18,8 @@ const { checkForUpdates, pickAsset, downloadFile } = require('./updater');
 const { prepareUpdate, launchDetached } = require('./self-update');
 const { loadTrackers } = require('./trackers');
 const { isExtractorUrl, findYtDlp, findFfmpeg, downloadUrl: ytdlpDownloadUrl, probe, startDownload, safeName } = require('./ytdlp');
-const { classify } = require('./routing');
+const { classify, directLink, promisedName } = require('./routing');
+const { peek } = require('./peek');
 
 const pkg = require('../../package.json');
 app.setName(pkg.productName || pkg.name);
@@ -740,7 +741,7 @@ function checkClipboard() {
   if (settings.suggestClipboard === false || !win || win.isDestroyed()) return;
   let text = '';
   try {
-    text = clipboard.readText().trim();
+    text = directLink(clipboard.readText());
   } catch {
     return;
   }
@@ -1480,8 +1481,10 @@ ipcMain.handle('download:add', async (event, payload) => {
   }
 });
 
-async function addDownloads({ urls, options: rawOptions }, claimed) {
+async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
   if (!aria || !aria.running) throw new Error('Dung is still waking up. Try again in a moment.');
+
+  const urls = pasted.map(directLink);
 
   // `again`: the user asked for a second copy of a file they already have.
   // It is ours, not an aria2 option, so keep it out of what aria2 receives.
@@ -1492,6 +1495,7 @@ async function addDownloads({ urls, options: rawOptions }, claimed) {
   const skipped = [];
   const duplicates = [];
   const already = [];
+  const pages = [];
 
   for (const url of [...new Set(urls)]) {
     if (isBusyUrl(url)) {
@@ -1516,7 +1520,7 @@ async function addDownloads({ urls, options: rawOptions }, claimed) {
 
     if (kind === 'direct') {
       // A second copy never overwrites: it lands next to the first.
-      const out = have && again ? uniqueName(path.dirname(have.path), have.name) : options.out;
+      const out = have && again ? uniqueName(path.dirname(have.path), have.name) : options.out || promisedName(url);
       entries.push({ url, out });
       continue;
     }
@@ -1527,22 +1531,47 @@ async function addDownloads({ urls, options: rawOptions }, claimed) {
       continue;
     }
 
-    // extractor or unknown: show the row right away, then find out.
+    // Show the row right away, then find out.
     const job = createProbeJob(url);
+
+    if (kind === 'check') {
+      const seen = await peek(url);
+      if (job.cancelled) {
+        recentAdds.delete(sourceKey(url));
+        continue;
+      }
+      if (!seen.page) {
+        jobs.delete(job.id);
+        broadcast(true);
+        const out = have && again ? uniqueName(path.dirname(have.path), have.name) : options.out || seen.name;
+        entries.push({ url, out });
+        continue;
+      }
+      // A web page. Try the video helper only if it is already here: never
+      // fetch it on a guess.
+      send('engine:log', `[route] ${url} is a web page`);
+      if (!findYtDlp(settings.ytdlpPath, file('bin'))) {
+        jobs.delete(job.id);
+        broadcast(true);
+        recentAdds.delete(sourceKey(url));
+        pages.push({ url, tryVideo: true });
+        continue;
+      }
+    }
 
     try {
       await runExtractorJob(job);
       jobIds.push(job.id);
     } catch (err) {
-      const unknownToYtDlp =
-        kind === 'probe' && /unsupported url|no suitable extractor|GENERIC_EXTRACTOR/i.test(err.message);
+      const noVideo =
+        kind === 'check' && /unsupported url|no suitable extractor|GENERIC_EXTRACTOR/i.test(err.message);
 
-      if (unknownToYtDlp) {
-        // Not a media page: hand it to aria2 like any other file.
-        send('engine:log', `[route] ${url} is not a media page, using aria2`);
+      if (noVideo) {
+        // Saving the page's HTML is never what was meant.
         jobs.delete(job.id);
         broadcast(true);
-        entries.push({ url });
+        recentAdds.delete(sourceKey(url));
+        pages.push({ url, tryVideo: false });
       } else {
         job.status = 'error';
         job.error = err.message;
@@ -1586,7 +1615,7 @@ async function addDownloads({ urls, options: rawOptions }, claimed) {
     if (Date.now() - at > RECENT_MS) recentAdds.delete(url);
   }
 
-  return { gids, jobs: jobIds, skipped, duplicates, already, conflicts: pendingConflicts };
+  return { gids, jobs: jobIds, skipped, duplicates, already, pages, conflicts: pendingConflicts };
 }
 
 ipcMain.handle('download:resolve', async (_event, { id, action }) => {

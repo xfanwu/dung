@@ -1,9 +1,21 @@
 # Changelog
 
+## 1.8.3 — Any file, any type
+
+### New
+- **Every file type downloads directly.** Dung no longer needs to know a file's extension: it asks the server what the link is, and anything that isn't a web page goes straight to the downloader. Before, an unfamiliar type (`.tflite`, `.gguf`, `.safetensors`…) was first treated as a possible video and fetched the 35 MB video helper for nothing.
+- **Hugging Face files.** Model weights and datasets download under their real name instead of a long hash. The address of a file's page (`/blob/`) works too, and so does hf-mirror.com.
+
+### Changed
+- **The video helper (yt-dlp) is used only for the video sites Dung lists.** Any other web page gets a clear message instead of being saved as an HTML file, with the option to add video support and try it.
+
+### Fixed
+- **"yt-dlp exited with code 0"** on Pinterest and other videos: the video had been saved, but under another name than Dung expected.
+
 ## 1.8.2 — Video links just work
 
 ### Fixed
-- **"yt-dlp not found" on the first video link** (Pinterest, YouTube, X…). Dung now fetches its free video helper automatically the first time you paste a video page, then carries on with the download — no error, no extra button.
+- **"yt-dlp not found" on the first video link** (Pinterest, TikTok, Vimeo…). Dung now fetches its free video helper automatically the first time you paste a video page, then carries on with the download — no error, no extra button.
 - **Auto-detect in Settings → Advanced now shows what it found.** Under the yt-dlp and aria2 fields Dung says which copy it is using (built in, fetched, or a path like `/opt/homebrew/bin/yt-dlp`) or that none was found. A path that can't be run is refused with a message instead of being silently ignored, and pasted paths with quotes, `~` or `\ ` escapes now work. yt-dlp is also found in `~/.local/bin`, MacPorts, winget, Scoop and Chocolatey.
 
 ## 1.8.1 — Better at finding peers
