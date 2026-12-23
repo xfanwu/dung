@@ -205,6 +205,7 @@ src/main/routing.js            decides aria2 vs resolver vs yt-dlp vs decline
 src/main/peek.js               file or web page, and its real name? asks the server
 src/main/unsupported.js        sites the app declines, with a user-facing reason
 src/main/main.js               Electron main: window, IPC, settings/history, hdiutil verification
+src/main/background.js         closed window, running downloads: hide, finish, notify, quit
 src/main/preload.js            contextBridge API — the renderer gets no Node access
 src/renderer/*                 vanilla HTML/CSS/JS, no bundler, no framework
 src/renderer/dung-progress.js  the <dung-progress> pixel beetle, a dependency-free web component
@@ -227,7 +228,7 @@ node scripts/smoke-engine.js                   # spawn, download, verify bytes, 
 node scripts/smoke-x.js                        # resolve a real X post, download it, check the MP4 header
 npm run test:ui                                # replay Home/lanes/finish/recovery flows in headless Chromium
 npm run test:motion                            # watch the beetle frame by frame: no leaps, no empty frames
-xvfb-run -a npm run test:edge                  # real app: retry, second copy, dropped files, quitting mid-video
+xvfb-run -a npm run test:edge                  # real app: retry, second copy, dropped files, closing and quitting mid-download
 npm run test:app                               # the real app + bundled aria2 + a local server: 36 edge cases
                                                # (duplicates, conflicts, pause, cancel, 404, crash, relaunch…)
                                                # on Linux without a display: xvfb-run -a npm run test:app

@@ -20,6 +20,7 @@ const { loadTrackers } = require('./trackers');
 const { isExtractorUrl, findYtDlp, findFfmpeg, downloadUrl: ytdlpDownloadUrl, probe, startDownload, safeName } = require('./ytdlp');
 const { classify, directLink } = require('./routing');
 const { peek } = require('./peek');
+const { createBackground } = require('./background');
 
 const pkg = require('../../package.json');
 app.setName(pkg.productName || pkg.name);
@@ -27,12 +28,7 @@ app.setName(pkg.productName || pkg.name);
 // One Dung per profile. A second copy would resume the same unfinished
 // downloads and write into the same files, so show the open window instead.
 if (!app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', () => {
-  if (!win || win.isDestroyed()) return;
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
-});
+app.on('second-instance', () => showWindow());
 
 const DEFAULTS = {
   dir: '',
@@ -44,6 +40,7 @@ const DEFAULTS = {
   ytdlpPath: '',
   suggestClipboard: true,
   publicTrackers: false,
+  closeExplained: false,
 };
 
 let settings = { ...DEFAULTS };
@@ -51,6 +48,7 @@ let history = [];
 let aria = null;
 let win = null;
 let quitting = false;
+let leaving = false; // the app is on its way out, so windows may really close
 let engineRestarts = 0;
 let lastStatus = { ok: false, error: 'engine not started', info: { running: false } };
 
@@ -213,6 +211,21 @@ function createWindow() {
     if (win && !win.isDestroyed()) win.webContents.send('engine:status', lastStatus);
   });
 
+  // Closing the window doesn't stop a download (background.js).
+  win.on('close', (event) => {
+    if (leaving || !background.busy()) return;
+    event.preventDefault();
+    background.enter(win, { firstTime: !settings.closeExplained });
+    if (!settings.closeExplained) {
+      settings.closeExplained = true;
+      writeJson(file('settings.json'), settings);
+    }
+  });
+  // Windows is shutting down or signing out: don't stand in the way.
+  win.on('session-end', () => {
+    leaving = true;
+  });
+
   win.on('closed', () => {
     win = null;
   });
@@ -303,6 +316,24 @@ function createWindow() {
       }
     });
   }
+}
+
+const background = createBackground({
+  items: () => [...(lastPayload.items || []), ...externalItems()],
+  needsUser: () => conflicts.size > 0,
+  show: () => showWindow(),
+  log: writeLog,
+});
+
+function showWindow() {
+  background.leave();
+  if (!win || win.isDestroyed()) {
+    if (app.isReady()) createWindow();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
 }
 
 function probeRenderer(script) {
@@ -1861,9 +1892,7 @@ app.whenReady().then(async () => {
     runUpdateCheck().catch((err) => console.error('[update] check failed', err.message));
   }, 6 * 60 * 60 * 1000).unref();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  app.on('activate', () => showWindow());
 });
 
 app.on('window-all-closed', () => {
@@ -1871,6 +1900,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async (event) => {
+  leaving = true;
   // yt-dlp is its own process: left alone it would go on downloading, unseen.
   for (const job of jobs.values()) if (job.child) job.child.kill('SIGTERM');
 

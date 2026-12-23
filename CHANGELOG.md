@@ -12,6 +12,7 @@
 
 - **Try again** on a failed download, which carries on from the part already saved. The reason is now in plain words ("not found — the link may have expired", "not enough disk space"); the original message is in the tooltip.
 - **`thunder://` links** are unwrapped to the normal link inside them. Dung used to accept them and then fail.
+- **Closing the window no longer stops a download.** Dung hides, finishes in the background, tells you with a notification and then quits. Click the Dock icon (Mac) or the tray icon (Windows, Linux) to get the window back. With nothing running, closing still quits.
 - While there is nothing to measure (sniffing, or a server that doesn't say how big the file is) the beetle rolls on the spot instead of crossing the track over and over, and the text reads "5 MB so far" instead of "5 MB / 0 B".
 
 ### Fixed
@@ -29,6 +30,7 @@
 - Escape closes one thing at a time (it closed Settings and History together), and Tab stays inside an open dialog.
 - Starting Dung twice shows the open window. Two copies used to write into the same unfinished files (Windows and Linux).
 - Dropping a file on a dialog no longer replaces the whole app with that file; dropping one on Home explains that Dung takes links.
+- Quitting right after a download finished no longer fetches the same file again on the next start, only to ask whether to overwrite it.
 - Quitting stops a running video download instead of leaving it going in the background.
 - A slow or failing link no longer holds up the others pasted with it: every pasted link now runs on its own.
 - *Clear finished* also clears videos, and hides when there is nothing to clear.

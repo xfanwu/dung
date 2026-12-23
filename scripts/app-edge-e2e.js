@@ -129,6 +129,23 @@ async function main() {
   await u.paste(`${base}/small/still-fine.bin`);
   check('...and the first one keeps working', (await done('still-fine.bin')) && fs.statSync(path.join(dl, 'still-fine.bin')).size === SMALL.length);
 
+  // 8b. Closing the window while something downloads hides it and carries on
+  const shown = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible()));
+  const close = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await u.paste(`${base}/slow/background.bin`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === 'background.bin' && i.completedLength > 0), null, 10000).catch(() => {});
+  await close();
+  await sleep(500);
+  check('closing the window mid-download hides it', !(await shown()));
+  spawn(ELECTRON, ARGS, { env: envFor(home), stdio: 'ignore' });
+  await sleep(2500);
+  check('...starting Dung again brings it back', await shown());
+  await close();
+  // A hidden page paints no frames, which waitFor relies on: ask instead.
+  const finished = async () => (await u.items()).some((i) => i.name === 'background.bin' && i.status === 'complete');
+  for (let i = 0; i < 40 && !(await finished()); i += 1) await sleep(500);
+  check('...and the download finishes while hidden', (await finished()) && !(await shown()) && has('background.bin'));
+
   // 9. Quitting in the middle of a video
   if (!IS_WIN) {
     await u.paste('https://www.pinterest.com/pin/1444/');
@@ -156,6 +173,27 @@ async function main() {
   } else {
     await app.close();
   }
+
+  // 10. Hidden and done: Dung leaves by itself; with nothing running, close means quit
+  const exits = (electronApp, ms) => Promise.race([new Promise((resolve) => electronApp.process().once('exit', () => resolve(true))), sleep(ms).then(() => false)]);
+  process.env.DUNG_QUIT_AFTER_MS = '1000';
+  let next = await launch(home);
+  await exposeItems(next.win);
+  await ui(next.win).paste(`${base}/slow/last.bin`);
+  await ui(next.win).waitFor(() => (window.__items || []).some((i) => i.name === 'last.bin' && i.completedLength > 0), null, 10000).catch(() => {});
+  let gone = exits(next.app, 25000);
+  await next.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  check('hidden Dung quits by itself once everything is done', (await gone) && has('last.bin'));
+
+  // last.bin finished a second before Dung quit
+  next = await launch(home);
+  await exposeItems(next.win);
+  await sleep(2000);
+  const leftovers = await ui(next.win).items();
+  check('a file that finished just before quitting is not fetched again', !leftovers.length && !(await ui(next.win).conflictOpen()), JSON.stringify(leftovers.map((i) => `${i.name}:${i.status}`)));
+  gone = exits(next.app, 6000);
+  await next.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()).catch(() => {});
+  check('closing the window with nothing running still quits', await gone);
 
   server.close();
   finish();

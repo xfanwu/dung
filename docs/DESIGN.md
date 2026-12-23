@@ -167,6 +167,7 @@ a button (`aria-expanded`), ⌘] / ⌘[ open and close, Esc closes. Whatever is 
 | `active` | One download, or the one that just finished | File name + meta, big beetle, Pause/Cancel — or **Open** / Show in folder / Done, which stay until Done or a new download. A failed one shows why and **Try again** |
 | `lanes` | Two or more live downloads | Up to **3** lanes (name, meta, ✕, small beetle), then "+N more" → History. Finished lanes show **Open** for 8s |
 | `.needs-setup` (class) | The bundled downloader (aria2) is missing or keeps crashing — rare, since it ships in the app | A **Quick fix** recovery card above a faded paste box: one plain sentence, one button ("Fix it" on Windows, "Get Dung again" on Mac). Raw errors only under "What went missing?" |
+| No window | The window was closed while something was downloading | Nothing on screen but the Dock icon (Mac) or a tray icon (Windows, Linux). One notification when everything is done, then Dung quits; after a failure it stays so the reason can be read |
 | History door (`.door-open`, class) | The list-icon tab at mid-right is clicked or dragged, or ⌘] | History slides over Home like a sliding wardrobe door (live and saved files with Open / Show in folder / ✕); Home dims behind it and keeps running. The tab tucks inside the door's edge as › to slide back (also ⌘[ or Esc) |
 
 ---

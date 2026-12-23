@@ -435,7 +435,9 @@ class Aria2 extends EventEmitter {
     if (!this.process) return;
 
     try {
-      await Promise.race([this.rpc('aria2.shutdown'), delay(1500)]);
+      // The list of unfinished downloads is written every 5s. Write it now: an
+      // old one would fetch a file that has just finished all over again.
+      await Promise.race([this.rpc('aria2.saveSession').then(() => this.rpc('aria2.shutdown')), delay(1500)]);
     } catch {
       /* daemon already gone */
     }
@@ -443,11 +445,11 @@ class Aria2 extends EventEmitter {
     const child = this.process;
     this.process = null;
 
-    if (child.exitCode === null) {
-      child.kill('SIGTERM');
-      await delay(400);
-      if (child.exitCode === null) child.kill('SIGKILL');
-    }
+    // Usually gone in a moment; a busy one gets time to note how far it was.
+    const gone = () => child.exitCode !== null || child.signalCode !== null;
+    if (!gone()) child.kill('SIGTERM');
+    for (let waited = 0; !gone() && waited < 2000; waited += 50) await delay(50);
+    if (!gone()) child.kill('SIGKILL');
   }
 }
 
