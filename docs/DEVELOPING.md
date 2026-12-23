@@ -94,8 +94,8 @@ telemetry.
 - It never reads browser cookies and never asks for credentials.
 - Outbound requests are limited to: the URL you paste, the media host it points at, and
   `api.github.com` for update checks.
-- Local state is `settings.json`, `history.json`, and the aria2 session file in your app-support
-  folder. Nothing is reported anywhere; there is no server component.
+- Local state is `settings.json`, `history.json`, `ids.json`, the key for AI agents and the aria2 session
+  file in your app-support folder. Nothing is reported anywhere; there is no server component.
 
 YouTube is intentionally **not** supported. Its terms forbid downloading, and every workaround
 (cookies, accounts, headless browsers) requires tying your identity to the request. Rather than ship a
@@ -148,6 +148,41 @@ Sites that require an account — Vimeo, parts of Facebook and Twitch — produc
 rather than a broken file. That is intentional: this app has no login.
 
 YouTube links are rejected with a dialog and never queued.
+
+## AI agents (MCP)
+
+Dung is a local [MCP](https://modelcontextprotocol.io) server. An agent starts it with Dung's own program, so
+no Node is needed:
+
+```json
+{ "mcpServers": { "dung": { "type": "stdio",
+  "command": "/Applications/Dung.app/Contents/MacOS/Dung",
+  "args": ["/Applications/Dung.app/Contents/Resources/app.asar/src/agent/stdio.js"],
+  "env": { "ELECTRON_RUN_AS_NODE": "1" } } } }
+```
+
+```
+agent ── stdin/stdout ── src/agent/stdio.js ── private socket ── Dung (window or --background) ── aria2, yt-dlp
+```
+
+- **The connector** (`src/agent/`) only passes messages on. When no Dung is running it starts one with
+  `--background`: no window, no Dock icon. That one quits a minute after its last download and last call.
+- **The socket** is `agent.sock` in the app data folder (a named pipe on Windows), and a caller must first send
+  the key in `agent.key`. Both can be read only by the same user. Nothing listens on the network.
+- **Tools** (`src/agent/tools.js`): `download`, `list_downloads`, `wait_for_downloads`, `pause_download`,
+  `resume_download`, `cancel_download`, `retry_download`, `set_speed_limit`. `wait_for_downloads` answers after
+  45 seconds by default, because many agents give up on a tool after a minute; they call it again.
+- **Ids stay valid.** aria2 gives a new id when a download is started anew (slow link, magnet, taken name, retry).
+  `ids.json` maps the old one to the new one.
+- **Limits** (`agent-folder.js`): only the home folder, the download folder and other drives; no hidden or
+  system folders, and no file names that start with a dot. Existing files are never overwritten.
+- **Versions:** MCP `2026-07-28`, and the ones with a handshake back to `2024-11-05`. Written by hand in
+  `src/agent/protocol.js`; there are no runtime dependencies.
+- **Connect** (`agent-connect.js`) uses the `claude` and `codex` commands, and adds one entry to the JSON file of
+  Claude Desktop and Cursor. A file that isn't plain JSON is left alone.
+
+`DUNG_PROFILE=/some/folder` gives Dung another app data folder, and `DUNG_QUIT_AFTER_MS` shortens the idle time;
+the tests use both.
 
 ## Updates
 
@@ -206,6 +241,11 @@ src/main/peek.js               file or web page, and its real name? asks the ser
 src/main/unsupported.js        sites the app declines, with a user-facing reason
 src/main/main.js               Electron main: window, IPC, settings/history, hdiutil verification
 src/main/background.js         closed window, running downloads: hide, finish, notify, quit
+src/main/agent-server.js       private socket for AI agents
+src/main/agent-actions.js      what an agent can do
+src/main/agent-folder.js       where an agent may save
+src/main/agent-connect.js      Settings → AI agents: Connect / Disconnect
+src/agent/*                    MCP server on stdin/stdout, started by the agent
 src/main/preload.js            contextBridge API — the renderer gets no Node access
 src/renderer/*                 vanilla HTML/CSS/JS, no bundler, no framework
 src/renderer/dung-progress.js  the <dung-progress> pixel beetle, a dependency-free web component
@@ -229,6 +269,8 @@ node scripts/smoke-x.js                        # resolve a real X post, download
 npm run test:ui                                # replay Home/lanes/finish/recovery flows in headless Chromium
 npm run test:motion                            # watch the beetle frame by frame: no leaps, no empty frames
 xvfb-run -a npm run test:edge                  # real app: retry, second copy, dropped files, closing and quitting mid-download
+xvfb-run -a npm run test:agent                 # AI agents: protocol, folders, connecting, then the real app without a window
+                                               # (DUNG_APP=… tests a packaged Dung)
 npm run test:app                               # the real app + bundled aria2 + a local server: 36 edge cases
                                                # (duplicates, conflicts, pause, cancel, 404, crash, relaunch…)
                                                # on Linux without a display: xvfb-run -a npm run test:app

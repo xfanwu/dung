@@ -152,7 +152,7 @@ a button (`aria-expanded`), ⌘] / ⌘[ open and close, Esc closes. Whatever is 
 | `.mini` | Small grey fill | Row actions in History and lanes; `.mini.strong` = black, `.mini.quiet` = icon-only |
 | `.badge` | Tiny uppercase outline | Status; `.ok` black, `.bad` red |
 | `.switch` | iOS-style toggle | Boolean settings |
-| `.option` / `.option-list` | Rounded list of label + control | Plain-language settings |
+| `.option` / `.option-list` | Rounded list of label + control | Plain-language settings, AI agents (one row per agent, `.mini` button; the row's second line says what happened) |
 | `<dung-progress>` | Pixel beetle | Progress. `scale="4"` on Home, `scale="2" no-label` in lanes |
 
 ---

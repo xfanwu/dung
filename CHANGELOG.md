@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0 — Dung for AI agents
+
+### New
+- **AI agents can download with Dung.** Settings → *AI agents* lists the ones on your computer (Claude Code, Claude Desktop, Codex, Cursor); click **Connect**, then ask the agent for a file. Any other agent that speaks MCP works too, with **Copy setup**. There is nothing else to install.
+- **No window needed.** If Dung isn't running, the agent starts it in the background, without a window or a Dock icon. Downloads go on after the agent has finished, and Dung quits when there is nothing left to do. Open Dung at any time to see what an agent is downloading.
+- **What an agent can do:** download any link Dung supports, follow its progress, wait for the finished file, pause, resume, cancel, try again, and change the speed limit. **What it can't:** overwrite or delete your finished files, change other settings, or save into system or hidden folders. If a name is taken, it gets a second copy.
+- Everything stays on your computer. Only programs running as you can reach Dung.
+
 ## 1.8.3 — Any file, any type
 
 ### New

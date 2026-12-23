@@ -35,6 +35,12 @@ Press <kbd>⌘</kbd><kbd>V</kbd> anywhere in the window — or drop a link on it
 - **Private.** No account, no cookies, no telemetry.
 - **Speaks beetle.** Downloads are *rolling*, then *rolled home*.
 
+### For AI agents
+
+Let Claude Code, Claude Desktop, Codex, Cursor or any other MCP agent download with Dung: open **Settings → AI agents** and click **Connect**. Then ask it, for example, *"download this model with Dung and tell me where it is"*.
+
+It works without a window, survives long downloads, and can't overwrite or delete your files.
+
 ### FAQ
 
 **How do I download a video from X (Twitter), TikTok or Instagram on Mac or Windows?**

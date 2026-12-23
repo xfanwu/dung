@@ -12,6 +12,7 @@ const path = require('node:path');
 
 const { createProtocol } = require('../src/agent/protocol');
 const { TOOLS } = require('../src/agent/tools');
+const { createConnector } = require('../src/main/agent-connect');
 const { resolveFolder, tidyName } = require('../src/main/agent-folder');
 
 const WINDOWS = process.platform === 'win32';
@@ -196,6 +197,149 @@ test('names never start with a dot', () => {
   assert.equal(tidyName('..'), 'download');
   assert.equal(tidyName(' .env'), 'env');
   assert.equal(tidyName('a.zip'), 'a.zip');
+});
+
+/* ---------- connecting ---------- */
+
+const EXE = '/Applications/Dung.app/Contents/MacOS/Dung';
+const SCRIPT = '/Applications/Dung.app/Contents/Resources/app.asar/src/agent/stdio.js';
+const ENTRY = { type: 'stdio', command: EXE, args: [SCRIPT], env: { ELECTRON_RUN_AS_NODE: '1' } };
+
+function computer({ exe = EXE, script = SCRIPT, platform = 'darwin', env = {} } = {}) {
+  const home = temp();
+  // Its own PATH, so a real claude on this machine is never the one that runs.
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  const connector = createConnector({ exe, script, home, platform, env: { PATH: bin, HOME: home, ...env } });
+  const write = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+    fs.writeFileSync(path.join(home, name), text);
+  };
+  const readBack = (name) => fs.readFileSync(path.join(home, name), 'utf8');
+  return { home, connector, write, readBack };
+}
+
+const DESKTOP = 'Library/Application Support/Claude/claude_desktop_config.json';
+
+if (!WINDOWS) {
+  test('nothing installed, nothing listed', () => {
+    // Tools in /usr/local/bin and the like belong to this machine, not the test.
+    const ids = computer().connector.list().map((agent) => agent.id);
+    assert.ok(!ids.includes('claude-desktop') && !ids.includes('cursor'));
+  });
+
+  test('Cursor and Claude Desktop: added, kept apart, removed', async () => {
+    const { connector, home, write, readBack } = computer();
+    write(DESKTOP, '{\n\t"globalShortcut": "",\n\t"mcpServers": {\n\t\t"other": { "command": "x" }\n\t}\n}\n');
+    fs.mkdirSync(path.join(home, '.cursor')); // no mcp.json yet
+    const before = readBack(DESKTOP);
+
+    for (const id of ['claude-desktop', 'cursor']) {
+      assert.equal(connector.list().find((agent) => agent.id === id).connected, false);
+      assert.equal((await connector.connect(id)).connected, true);
+      assert.equal((await connector.connect(id)).connected, true); // twice is fine
+    }
+    assert.deepEqual(JSON.parse(readBack(DESKTOP)), { globalShortcut: '', mcpServers: { other: { command: 'x' }, dung: ENTRY } });
+    assert.match(readBack(DESKTOP), /^\t"globalShortcut"/m); // its own indentation
+    assert.deepEqual(JSON.parse(readBack('.cursor/mcp.json')), { mcpServers: { dung: ENTRY } });
+
+    assert.equal((await connector.disconnect('claude-desktop')).connected, false);
+    assert.deepEqual(JSON.parse(readBack(DESKTOP)), JSON.parse(before));
+    assert.deepEqual(fs.readdirSync(path.dirname(path.join(home, DESKTOP))), ['claude_desktop_config.json']);
+  });
+
+  test('a settings file Dung can’t read is left alone', async () => {
+    for (const text of ['{ // mine\n "mcpServers": {} }', '[]', '{"mcpServers": []}', '{"a": 1,}']) {
+      const { connector, write, readBack } = computer();
+      write('.cursor/mcp.json', text);
+      await assert.rejects(connector.connect('cursor'), /left it alone/);
+      assert.equal(readBack('.cursor/mcp.json'), text);
+    }
+  });
+
+  test('empty files, a BOM, symlinks and file rights', async () => {
+    const { connector, home, write, readBack } = computer();
+    write('.cursor/mcp.json', '');
+    await connector.connect('cursor');
+    write('dotfiles/mcp.json', '\ufeff{"mcpServers":{"a":{}}}');
+    fs.chmodSync(path.join(home, 'dotfiles/mcp.json'), 0o640);
+    fs.rmSync(path.join(home, '.cursor/mcp.json'));
+    fs.symlinkSync(path.join(home, 'dotfiles/mcp.json'), path.join(home, '.cursor/mcp.json'));
+    await connector.connect('cursor');
+    assert.ok(fs.lstatSync(path.join(home, '.cursor/mcp.json')).isSymbolicLink());
+    assert.deepEqual(Object.keys(JSON.parse(readBack('dotfiles/mcp.json')).mcpServers), ['a', 'dung']);
+    assert.equal(fs.statSync(path.join(home, 'dotfiles/mcp.json')).mode & 0o777, 0o640);
+  });
+
+  // Stand-ins that note how they were called and do what the real ones do.
+  const TOOL = (body) => `#!/usr/bin/env node
+const fs = require('fs'), path = require('path'); const args = process.argv.slice(2);
+fs.appendFileSync(path.join(process.env.HOME, 'calls'), JSON.stringify(args) + '\\n');
+${body}`;
+  const CLAUDE = TOOL(`const file = path.join(process.env.HOME, '.claude.json'); const data = JSON.parse(fs.readFileSync(file, 'utf8')); data.mcpServers ??= {};
+if (args[1] === 'remove') { if (!data.mcpServers.dung) { console.error('No MCP server named "dung" in user scope'); process.exit(1); } delete data.mcpServers.dung; }
+else { if (data.mcpServers.dung) { console.error('MCP server dung already exists in user config'); process.exit(1); }
+const [command, ...rest] = args.slice(args.indexOf('--') + 1); data.mcpServers.dung = { type: 'stdio', command, args: rest, env: { ELECTRON_RUN_AS_NODE: '1' } }; }
+fs.writeFileSync(file, JSON.stringify(data));`);
+
+  test('Claude Code: through its own command, also when Dung has moved', async () => {
+    const { connector, home, write, readBack } = computer();
+    write('.claude.json', '{"projects":{},"mcpServers":{"dung":{"command":"/old/Dung","args":["/old/stdio.js"]}}}');
+    write('bin/claude', CLAUDE);
+    fs.chmodSync(path.join(home, 'bin/claude'), 0o755);
+    fs.symlinkSync(process.execPath, path.join(home, 'bin/node'));
+    assert.deepEqual(connector.list().find((agent) => agent.id === 'claude-code'), {
+      id: 'claude-code', name: 'Claude Code', next: 'New sessions can use Dung.', command: '', connected: false,
+    });
+    assert.equal((await connector.connect('claude-code')).connected, true);
+    const calls = readBack('calls').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(calls, [
+      ['mcp', 'remove', '--scope', 'user', 'dung'],
+      ['mcp', 'add', '--env', 'ELECTRON_RUN_AS_NODE=1', '--transport', 'stdio', '--scope', 'user', 'dung', '--', EXE, SCRIPT],
+    ]);
+    assert.equal((await connector.disconnect('claude-code')).connected, false);
+    await assert.rejects(connector.disconnect('claude-code'), /No MCP server named/); // its own words
+  });
+
+  test('Codex: reads the TOML it writes', () => {
+    const at = (toml, options) => {
+      const { connector, write } = computer(options);
+      write('.codex/config.toml', toml);
+      return connector.list().find((agent) => agent.id === 'codex').connected;
+    };
+    const block = `[mcp_servers.dung]\ncommand = "${EXE}"\nargs = ["${SCRIPT}"]\n\n[mcp_servers.dung.env]\nELECTRON_RUN_AS_NODE = "1"\n`;
+    assert.equal(at(`model = "x"\n\n${block}\n[other]\na = 1\n`), true);
+    assert.equal(at(block.replaceAll('/Applications', '/old')), false);
+    assert.equal(at(`[mcp_servers.dung]\ncommand = "/old"\n\n[mcp_servers.b]\ncommand = "${EXE}"\nargs = ["${SCRIPT}"]\n`), false);
+    assert.equal(at(''), false);
+    const windows = { exe: 'C:\\Dung\\Dung.exe', script: 'C:\\Dung\\stdio.js' };
+    assert.equal(at('[mcp_servers.dung]\ncommand = "C:\\\\Dung\\\\Dung.exe"\nargs = ["C:\\\\Dung\\\\stdio.js"]\n', windows), true);
+    assert.equal(at("[mcp_servers.dung]\ncommand = 'C:\\Dung\\Dung.exe'\nargs = ['C:\\Dung\\stdio.js']\n", windows), true);
+  });
+}
+
+test('no fixed place, no connecting', () => {
+  const at = (options) => computer(options).connector.blocked();
+  assert.equal(at(), '');
+  assert.match(at({ exe: '/Volumes/Dung 1.9.0/Dung.app/Contents/MacOS/Dung' }), /Applications/);
+  assert.match(at({ exe: '/private/var/folders/x/AppTranslocation/1/d/Dung.app/Contents/MacOS/Dung' }), /Applications/);
+  assert.match(at({ platform: 'win32', env: { PORTABLE_EXECUTABLE_FILE: 'D:\\Dung.exe' } }), /setup file/);
+});
+
+test('the Windows Store Claude has its settings elsewhere', async () => {
+  const { home } = computer();
+  const env = { PATH: '', LOCALAPPDATA: path.join(home, 'Local'), APPDATA: path.join(home, 'Roaming') };
+  const store = path.join(home, 'Local', 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming', 'Claude');
+  fs.mkdirSync(store, { recursive: true });
+  fs.mkdirSync(path.join(home, 'Roaming', 'Claude'), { recursive: true });
+  const connector = createConnector({ exe: 'C:\\Dung.exe', script: 'C:\\s.js', home, env, platform: 'win32' });
+  await connector.connect('claude-desktop');
+  assert.deepEqual(fs.readdirSync(store), ['claude_desktop_config.json']);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'Roaming', 'Claude')), []);
+});
+
+test('the setup to paste is what the buttons write', () => {
+  assert.deepEqual(JSON.parse(computer().connector.snippet()), { mcpServers: { dung: ENTRY } });
 });
 
 (async () => {

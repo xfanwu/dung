@@ -23,6 +23,7 @@ const { peek } = require('./peek');
 const { createBackground } = require('./background');
 const { createActions } = require('./agent-actions');
 const { createAgentServer } = require('./agent-server');
+const { createConnector } = require('./agent-connect');
 const { tidyName } = require('./agent-folder');
 
 const pkg = require('../../package.json');
@@ -2026,6 +2027,20 @@ const agentServer = createAgentServer({
       send('settings:changed', settings); // the window has its own copy
     },
   }),
+});
+
+// Settings → AI agents.
+const connector = () => createConnector({
+  exe: process.execPath,
+  script: path.join(__dirname, '..', 'agent', 'stdio.js'),
+  home: app.getPath('home'),
+});
+ipcMain.handle('agents:list', () => ({ blocked: connector().blocked(), agents: connector().list() }));
+ipcMain.handle('agents:connect', (_event, id) => connector().connect(id));
+ipcMain.handle('agents:disconnect', (_event, id) => connector().disconnect(id));
+ipcMain.handle('agents:copy', (_event, id) => {
+  const agent = connector().list().find((one) => one.id === id);
+  clipboard.writeText((agent && agent.command) || connector().snippet());
 });
 
 app.on('window-all-closed', () => {

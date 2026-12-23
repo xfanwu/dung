@@ -1,6 +1,6 @@
 {
   "name": "dung",
-  "version": "1.8.3",
+  "version": "1.9.0",
   "private": true,
   "description": "Paste a link, it downloads. A tiny download manager with a pixel dung beetle, powered by a bundled aria2",
   "main": "src/main/main.js",
@@ -14,7 +14,8 @@
     "test:ui": "node scripts/ui-e2e.js",
     "test:motion": "node scripts/motion-e2e.js",
     "test:app": "node scripts/app-e2e.js",
-    "test:edge": "node scripts/app-edge-e2e.js"
+    "test:edge": "node scripts/app-edge-e2e.js",
+    "test:agent": "node scripts/agent-test.js && node scripts/agent-e2e.js"
   },
   "devDependencies": {
     "electron": "^33.0.0",

@@ -23,6 +23,7 @@ function mockApi() {
     platform: 'darwin',
     getState: () => Promise.resolve({ version: 'test', settings: { dir: '/d' }, history: [], status: { ok: true, info: {} } }),
     toolStatus: () => Promise.resolve({ aria2: { path: '/a' }, ytdlp: { path: '/y' } }),
+    agents: () => Promise.resolve({ blocked: '', agents: [] }),
     onUpdate: sub('update'), onStatus: sub('status'),
   };
   window.api = new Proxy(known, {

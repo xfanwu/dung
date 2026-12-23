@@ -1161,6 +1161,7 @@ const settingsModal = $('#settings-modal');
 function openSettings() {
   if (openDialog()) return;
   fillSettingsForm();
+  refreshAgents();
   setDialog(settingsModal, true);
   $('.settings-modal').focus();
 }
@@ -1181,6 +1182,82 @@ function fillSettingsForm() {
   $('#set-ytdlp').value = state.settings.ytdlpPath || '';
   updateConnHint();
   refreshToolStatus();
+}
+
+/* ---------- AI agents ---------- */
+
+const AGENTS_NOTE = $('#agents-note').textContent;
+
+async function refreshAgents() {
+  let found;
+  try {
+    found = await window.api.agents();
+  } catch {
+    return;
+  }
+  $('#agents-note').textContent = found.blocked || AGENTS_NOTE;
+  $('#agents-list').replaceChildren(
+    ...(found.blocked ? [] : [...found.agents.map((agent) => agentRow(agent)), otherAgentRow()])
+  );
+}
+
+function agentItem(name, note, button, bad = false) {
+  const item = document.createElement('li');
+  item.className = 'option';
+  const text = document.createElement('span');
+  text.className = 'option-text';
+  const title = document.createElement('strong');
+  title.textContent = name;
+  const line = document.createElement('em');
+  line.setAttribute('role', 'status');
+  line.textContent = note;
+  line.classList.toggle('is-bad', bad);
+  text.append(title, line);
+  item.append(text, button);
+  return item;
+}
+
+function miniButton(label, action) {
+  const button = document.createElement('button');
+  button.className = 'mini';
+  button.textContent = label;
+  button.addEventListener('click', action);
+  return button;
+}
+
+function copyButton(label, id) {
+  const button = miniButton(label, async () => {
+    await window.api.copyAgentSetup(id);
+    button.textContent = 'Copied';
+    setTimeout(() => { button.textContent = label; }, 2000);
+  });
+  return button;
+}
+
+const otherAgentRow = () => agentItem('Any other agent', 'Paste this into its MCP settings.', copyButton('Copy setup', ''));
+
+function agentRow(agent, note = agent.connected ? 'Connected.' : 'Found on this computer.', bad = false) {
+  if (agent.command && !agent.connected) {
+    return agentItem(agent.name, 'Paste this command into a terminal to connect it.', copyButton('Copy command', agent.id));
+  }
+  const { connected, id, name } = agent;
+  const swap = (fresh) => {
+    item.replaceWith(fresh);
+    fresh.querySelector('button').focus();
+  };
+  const button = miniButton(connected ? 'Disconnect' : 'Connect', async () => {
+    button.disabled = true;
+    button.textContent = connected ? 'Disconnecting…' : 'Connecting…';
+    try {
+      const now = await (connected ? window.api.disconnectAgent(id) : window.api.connectAgent(id));
+      swap(agentRow(now, now.connected ? `Connected. ${now.next}` : undefined));
+    } catch (err) {
+      swap(agentRow(agent, describeError(err.message).text, true));
+    }
+  });
+  button.setAttribute('aria-label', `${button.textContent} ${name}`);
+  const item = agentItem(name, note, button, bad);
+  return item;
 }
 
 // Says what auto-detect found (or why a typed path isn't used).

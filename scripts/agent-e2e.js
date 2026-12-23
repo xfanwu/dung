@@ -6,7 +6,10 @@
  *
  *   npm run test:agent        (Linux: under xvfb-run)
  *
- * ARIA2C picks the downloader (default: vendor/bin).
+ * ARIA2C picks the downloader (default: vendor/bin). DUNG_APP is the program of
+ * a packaged Dung to test instead of the source, for example
+ * dist/mac-arm64/Dung.app/Contents/MacOS/Dung. Names of parts (see the end)
+ * run only those.
  */
 
 const { spawn } = require('node:child_process');
@@ -17,10 +20,15 @@ const path = require('node:path');
 
 const { _electron: electron } = require('playwright');
 const { address } = require('../src/agent/link');
-const { ARGS, ELECTRON, ROOT, SMALL, check, finish, sleep, startServer } = require('./lib/app-harness');
+const { ARGS: SOURCE_ARGS, ELECTRON: SOURCE, ROOT, SMALL, check, finish, sleep, startServer } = require('./lib/app-harness');
 
-const STDIO = path.join(ROOT, 'src', 'agent', 'stdio.js');
 const WINDOWS = process.platform === 'win32';
+const PACKAGED = process.env.DUNG_APP && path.resolve(process.env.DUNG_APP);
+const RESOURCES = PACKAGED && path.join(path.dirname(PACKAGED), ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources']));
+const APP = PACKAGED ? path.join(RESOURCES, 'app.asar') : ROOT;
+const ELECTRON = PACKAGED || SOURCE;
+const ARGS = SOURCE_ARGS.filter((arg) => !PACKAGED || arg !== ROOT);
+const STDIO = path.join(APP, 'src', 'agent', 'stdio.js');
 const ARIA2 = process.env.ARIA2C || path.join(ROOT, 'vendor', 'bin', WINDOWS ? 'aria2c.exe' : 'aria2c');
 
 function profile() {
