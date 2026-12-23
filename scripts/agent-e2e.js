@@ -31,8 +31,12 @@ const ARGS = SOURCE_ARGS.filter((arg) => !PACKAGED || arg !== ROOT);
 const STDIO = path.join(APP, 'src', 'agent', 'stdio.js');
 const ARIA2 = process.env.ARIA2C || path.join(ROOT, 'vendor', 'bin', WINDOWS ? 'aria2c.exe' : 'aria2c');
 
+// Windows keeps temporary files in AppData, where agents may not make folders.
+const TEMP = WINDOWS ? path.join(ROOT, 'dist') : os.tmpdir();
+
 function profile() {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dung-mcp-')));
+  fs.mkdirSync(TEMP, { recursive: true });
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(TEMP, 'dung-mcp-')));
   const dir = path.join(root, 'profile');
   const downloads = path.join(root, 'Downloads');
   fs.mkdirSync(dir);

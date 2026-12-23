@@ -1953,6 +1953,8 @@ ipcMain.handle('app:open', async (_event, target) => {
 app.whenReady().then(async () => {
   settings = { ...DEFAULTS, ...readJson(file('settings.json'), {}) };
   history = readJson(file('history.json'), []);
+  // Windows, before 1.9.0: C:/a/b
+  for (const entry of history) if (entry.path) entry.path = path.normalize(entry.path);
   replaced = new Map(readJson(file('ids.json'), []));
 
   console.log(`[app] ${app.getName()} · userData: ${app.getPath('userData')}`);

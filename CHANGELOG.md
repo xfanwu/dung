@@ -8,6 +8,9 @@
 - **What an agent can do:** download any link Dung supports, follow its progress, wait for the finished file, pause, resume, cancel, try again, and change the speed limit. **What it can't:** overwrite or delete your finished files, change other settings, or save into system or hidden folders. If a name is taken, it gets a second copy.
 - Everything stays on your computer. Only programs running as you can reach Dung.
 
+### Fixed
+- **Windows: Dung didn't recognize its own files.** The downloader writes paths as `C:/…` and Windows as `C:\…`, so Dung missed, for example, that a file it was about to overwrite was still being downloaded.
+
 ## 1.8.3 — Any file, any type
 
 ### New

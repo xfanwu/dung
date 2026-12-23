@@ -95,7 +95,9 @@ function normalize(raw, meta = {}) {
   const bt = raw.bittorrent || null;
   const torrentName = bt && bt.info && bt.info.name;
   // A torrent's own name and folder (multi-file torrents live in a folder).
-  const filePath = torrentName && raw.dir ? path.join(raw.dir, torrentName) : file.path || '';
+  // On Windows aria2 says C:/a/b, and Dung compares it with C:\a\b.
+  const said = torrentName && raw.dir ? path.join(raw.dir, torrentName) : file.path;
+  const filePath = said ? path.normalize(said) : '';
   const uri = (file.uris && file.uris[0] && file.uris[0].uri) || magnetFor(raw);
 
   let status = raw.status;

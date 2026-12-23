@@ -105,4 +105,6 @@ jobs:
       - name: Dung's log
         if: failure()
         shell: bash
-        run: tail -n 60 "$(node -p 'os.tmpdir()')"/dung-mcp-*/profile/engine.log || true
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then cd dist; else cd "$TMPDIR"; fi
+          tail -n 60 dung-mcp-*/profile/engine.log || true
