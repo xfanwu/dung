@@ -4,7 +4,8 @@
 
 ### New
 - **Every file type downloads directly.** Dung no longer needs to know a file's extension: it asks the server what the link is, and anything that isn't a web page goes straight to the downloader. Before, an unfamiliar type (`.tflite`, `.gguf`, `.safetensors`…) was first treated as a possible video and fetched the 35 MB video helper for nothing.
-- **Hugging Face files.** Model weights and datasets download under their real name instead of a long hash. The address of a file's page (`/blob/`) works too, and so does hf-mirror.com.
+- **Files keep their real name.** Many sites redirect a download to a CDN address that is just a long hash. Dung now saves under the name the server gives, or the one in the link you pasted.
+- **Hugging Face files.** Model weights and datasets download directly. The address of a file's page (`/blob/`) works too, and so does hf-mirror.com.
 
 ### Changed
 - **The video helper (yt-dlp) is used only for the video sites Dung lists.** Any other web page gets a clear message instead of being saved as an HTML file, with the option to add video support and try it.

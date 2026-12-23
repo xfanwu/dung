@@ -3,16 +3,17 @@
 /**
  * Decides which backend a URL should go to.
  *
- *   direct    -> aria2, it is a file (model weights included) or a magnet
+ *   direct    -> looks like a file (model weights included) or a magnet
  *   x         -> the built-in X resolver, then aria2
  *   youtube   -> declined outright
  *   extractor -> a site we know yt-dlp handles
- *   check     -> anything else: look at the response headers (peek.js). A file of
- *                any type goes to aria2; only a web page is not a download.
+ *   check     -> anything else on the web
  *
- * yt-dlp is a whitelist (ytdlp.js SUPPORTED), never the fallback. The extension
- * lists below are not what makes a type work: they only skip the header check
- * and decide which copied links are worth offering.
+ * Every web link that is "direct" or "check" is looked at first (peek.js): a file
+ * of any type goes to aria2 under its real name, only a web page is not a
+ * download. yt-dlp is a whitelist (ytdlp.js SUPPORTED), never the fallback. The
+ * extension lists below are not what makes a type work: they only decide which
+ * copied links are worth offering.
  */
 
 const { isXUrl } = require('./resolvers/x');
@@ -59,17 +60,6 @@ function directLink(url) {
   return parsed.href;
 }
 
-/** The file name a link promises when its server redirects to a nameless address. */
-function promisedName(url) {
-  const file = huggingFaceFile(parse(url));
-  if (!file) return '';
-  try {
-    return decodeURIComponent(file[3].split('/').pop()).replace(/[\\/:*?"<>|]+/g, '');
-  } catch {
-    return '';
-  }
-}
-
 function classify(url) {
   const value = String(url || '').trim();
 
@@ -86,4 +76,4 @@ function classify(url) {
   return /^https?:/i.test(value) ? 'check' : 'direct';
 }
 
-module.exports = { classify, directLink, promisedName };
+module.exports = { classify, directLink };

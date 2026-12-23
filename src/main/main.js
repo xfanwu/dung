@@ -18,7 +18,7 @@ const { checkForUpdates, pickAsset, downloadFile } = require('./updater');
 const { prepareUpdate, launchDetached } = require('./self-update');
 const { loadTrackers } = require('./trackers');
 const { isExtractorUrl, findYtDlp, findFfmpeg, downloadUrl: ytdlpDownloadUrl, probe, startDownload, safeName } = require('./ytdlp');
-const { classify, directLink, promisedName } = require('./routing');
+const { classify, directLink } = require('./routing');
 const { peek } = require('./peek');
 
 const pkg = require('../../package.json');
@@ -787,9 +787,13 @@ function createProbeJob(url) {
     cancelled: false,
   };
 
+  return job;
+}
+
+function showJob(job) {
+  if (job.cancelled || jobs.has(job.id)) return;
   jobs.set(job.id, job);
   broadcast(true);
-  return job;
 }
 
 function ffmpegPath() {
@@ -914,6 +918,7 @@ function cancelJob(id) {
 
   job.cancelled = true;
   if (job.child) job.child.kill('SIGTERM');
+  if (job.gid && aria) aria.remove(job.gid).catch(() => {}); // aria2 just took over
   jobs.delete(id);
   broadcast(true);
   // yt-dlp's partials: <name>.part, .ytdl, fragment files.
@@ -948,6 +953,9 @@ function startEngine() {
   engine.on('update', (payload) => {
     if (aria !== engine) return;
     lastPayload = payload;
+    for (const job of jobs.values()) {
+      if (job.gid && (payload.items || []).some((item) => item.gid === job.gid)) jobs.delete(job.id);
+    }
     trackActivity([...(payload.items || []), ...externalItems()]);
     // Once aria2 reports a link, its real status decides whether it is busy.
     for (const item of payload.items || []) recentAdds.delete(sourceKey(item.url));
@@ -1434,7 +1442,11 @@ function sourceKey(url) {
 
 const sameSource = (a, b) => Boolean(a) && Boolean(b) && sourceKey(a) === sourceKey(b);
 
+// Links whose server is being asked right now (can outlast RECENT_MS).
+const checking = new Set();
+
 function isBusyUrl(url) {
+  if (checking.has(sourceKey(url))) return true;
   const at = recentAdds.get(sourceKey(url));
   if (at && Date.now() - at < RECENT_MS) return true;
   if ((lastPayload.items || []).some((item) => sameSource(item.url, url) && RUNNING_STATUSES.has(item.status))) return true;
@@ -1497,6 +1509,13 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
   const already = [];
   const pages = [];
 
+  // Ask about all links at once, so one slow server doesn't hold up the rest.
+  const peeks = new Map();
+  for (const url of new Set(urls)) {
+    if (!/^https?:/i.test(url) || !['direct', 'check'].includes(classify(url))) continue;
+    if (!isBusyUrl(url) && (again || !alreadyHave(url))) peeks.set(url, peek(url));
+  }
+
   for (const url of [...new Set(urls)]) {
     if (isBusyUrl(url)) {
       duplicates.push(url);
@@ -1518,10 +1537,11 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       continue;
     }
 
-    if (kind === 'direct') {
-      // A second copy never overwrites: it lands next to the first.
-      const out = have && again ? uniqueName(path.dirname(have.path), have.name) : options.out || promisedName(url);
-      entries.push({ url, out });
+    // A second copy never overwrites: it lands next to the first.
+    const secondCopy = have && again ? uniqueName(path.dirname(have.path), have.name) : '';
+
+    if (kind === 'direct' && !/^https?:/i.test(url)) {
+      entries.push({ url, out: secondCopy || options.out });
       continue;
     }
 
@@ -1531,20 +1551,22 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       continue;
     }
 
-    // Show the row right away, then find out.
     const job = createProbeJob(url);
 
-    if (kind === 'check') {
-      const seen = await peek(url);
+    if (kind === 'direct' || kind === 'check') {
+      // Most servers answer at once; a row only appears for the slow ones, so
+      // a normal download doesn't flash "sniffing" first.
+      const rowTimer = setTimeout(() => showJob(job), 500);
+      checking.add(sourceKey(url));
+      const seen = await (peeks.get(url) || peek(url));
+      checking.delete(sourceKey(url));
+      clearTimeout(rowTimer);
       if (job.cancelled) {
         recentAdds.delete(sourceKey(url));
         continue;
       }
       if (!seen.page) {
-        jobs.delete(job.id);
-        broadcast(true);
-        const out = have && again ? uniqueName(path.dirname(have.path), have.name) : options.out || seen.name;
-        entries.push({ url, out });
+        entries.push({ url, out: secondCopy || options.out || seen.name, job });
         continue;
       }
       // A web page. Try the video helper only if it is already here: never
@@ -1559,12 +1581,13 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       }
     }
 
+    showJob(job); // right away: probing can take a while
     try {
       await runExtractorJob(job);
       jobIds.push(job.id);
     } catch (err) {
       const noVideo =
-        kind === 'check' && /unsupported url|no suitable extractor|GENERIC_EXTRACTOR/i.test(err.message);
+        kind !== 'extractor' && /unsupported url|no suitable extractor|GENERIC_EXTRACTOR/i.test(err.message);
 
       if (noVideo) {
         // Saving the page's HTML is never what was meant.
@@ -1588,6 +1611,10 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       duplicates.push(entry.url);
       continue;
     }
+    if (entry.job && entry.job.cancelled) {
+      recentAdds.delete(sourceKey(entry.url));
+      continue;
+    }
     recentAdds.set(sourceKey(entry.url), Date.now());
     claimed.push(sourceKey(entry.url));
     const target = { dir: settings.dir, ...options };
@@ -1603,8 +1630,16 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
     }
 
     try {
-      gids.push(await aria.add([entry.url], target));
+      const gid = await aria.add([entry.url], target);
+      gids.push(gid);
+      // Its "sniffing" row (slow servers only) stays until aria2 reports the
+      // download, so the screen never blinks empty in between.
+      if (entry.job && jobs.has(entry.job.id)) {
+        entry.job.gid = gid;
+        setTimeout(() => jobs.delete(entry.job.id), 5000);
+      }
     } catch (err) {
+      if (entry.job) jobs.delete(entry.job.id);
       const conflict = conflictFromError(err.message, entry.url, target);
       if (!conflict) throw err;
       pendingConflicts.push(conflict);

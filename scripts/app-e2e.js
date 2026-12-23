@@ -58,9 +58,17 @@ function startServer() {
     if (route === 'cdn') {
       // Like Hugging Face: redirects to a nameless address, and the real name
       // is in a header aria2 can't read (trailing semicolon).
-      if (url.pathname !== '/cdn/5efed6ba104f') {
+      if (url.pathname === '/cdn/get') {
         res.writeHead(302, { Location: '/cdn/5efed6ba104f' });
         return res.end();
+      }
+      // Like many file hosts: the readable link redirects to a hash, no header.
+      if (/\.(zip|mp4)$/.test(url.pathname)) {
+        setTimeout(() => {
+          res.writeHead(302, { Location: '/small/9f86d081884c7d659a2feaa0c55ad015' });
+          res.end();
+        }, url.pathname.includes('late') ? 1500 : 0);
+        return undefined;
       }
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -86,6 +94,10 @@ function startServer() {
     }
 
     // slow (default): throttled, honours Range so resume works
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Length': SLOW.length, 'Accept-Ranges': 'bytes' });
+      return res.end();
+    }
     let start = 0;
     const range = /bytes=(\d+)-/.exec(req.headers.range || '');
     if (range) start = Number(range[1]);
@@ -534,6 +546,20 @@ async function main() {
   await u.waitFor(() => ['data.unheardof', '模型.weird'].every((n) => (window.__items || []).some((i) => i.name === n && i.status === 'complete')), null, 15000).catch(() => {});
   check('an unknown file type downloads', files().includes('data.unheardof'));
   check('a file behind a nameless redirect keeps its real name', files().includes('模型.weird'), JSON.stringify(files().filter((f) => /weird|5efed/.test(f))));
+
+  await u.paste(`${base}/cdn/%E7%94%B5%E5%BD%B1.mp4`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === '电影.mp4' && i.status === 'complete'), null, 15000).catch(() => {});
+  check('a known type behind a CDN hash keeps the link\'s name', files().includes('电影.mp4') && !files().some((f) => /9f86/.test(f)), JSON.stringify(files().filter((f) => /9f86|mp4/.test(f))));
+  await u.clearAll();
+  // A slow server shows a row meanwhile, and the row never blinks away.
+  await u.ev(() => {
+    window.__rows = [];
+    window.api.onUpdate((x) => window.__rows.push(x.items.filter((i) => /late|9f86/.test(i.name || '')).map((i) => i.status).join()));
+  });
+  await u.paste(`${base}/cdn/late.zip`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === 'late.zip' && i.status === 'complete'), null, 20000).catch(() => {});
+  const rows = (await u.ev(() => window.__rows)).join('|').replace(/^\|+/, '');
+  check('a slow link shows one row from sniffing to done', /^probing\|/.test(rows) && !/\|\||,/.test(rows) && files().includes('late.zip'), rows);
 
   // 20e. A web page is not saved as a file, and never pulls in the video helper
   const filesBefore = files().length;

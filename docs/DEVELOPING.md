@@ -125,12 +125,16 @@ until the server says it is a web page:
 | Anything else, answered with a web page | explained in the banner; tried with yt-dlp only if it is already installed, otherwise offered |
 | YouTube | declined with a dialog |
 
-For "anything else", `src/main/peek.js` reads only the response headers (HEAD, then GET before believing a
-link is just a page). A file name in `Content-Disposition` is passed to aria2, which misses some of them. If
-the answer is unclear (error, timeout, no type), the link goes to aria2, which reports the real problem.
+Every http(s) link except the listed video sites and X is looked at first by `src/main/peek.js`: a HEAD (2s),
+then a GET if HEAD fails or claims HTML. Only a response that really starts like HTML counts as a page. If the
+answer is unclear (error, timeout), the link goes to aria2, which reports the real problem.
 
-A link being checked or probed shows a *sniffing it out…* row immediately (looping beetle, cancellable); it
-never looks like the button did nothing. While yt-dlp probes, after 12 seconds the row says the source is slow,
+The same look decides the file name, because file hosts often redirect to a nameless CDN address: the
+`Content-Disposition` name (aria2 misses some), else the final address's name, else (when that is a hash or has
+no extension) the name in the pasted link, else an extension from the content type.
+
+A link that takes over half a second to answer, or goes to yt-dlp, shows a *sniffing it out…* row meanwhile
+(looping beetle, cancellable); it never looks like the button did nothing. While yt-dlp probes, after 12 seconds the row says the source is slow,
 and at 45 seconds it gives up — real sites routinely take 25–30 seconds to answer, so cutting earlier
 would break them.
 
@@ -198,7 +202,7 @@ src/main/resolvers/x.js        turns x.com/twitter.com status URLs into direct M
 src/main/updater.js            GitHub Releases check, asset selection, download
 src/main/ytdlp.js              extractor backend for DASH sites (TikTok, Instagram, …)
 src/main/routing.js            decides aria2 vs resolver vs yt-dlp vs decline
-src/main/peek.js               file or web page? asks the server, headers only
+src/main/peek.js               file or web page, and its real name? asks the server
 src/main/unsupported.js        sites the app declines, with a user-facing reason
 src/main/main.js               Electron main: window, IPC, settings/history, hdiutil verification
 src/main/preload.js            contextBridge API — the renderer gets no Node access
