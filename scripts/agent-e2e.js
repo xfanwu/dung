@@ -54,8 +54,8 @@ const envFor = (dir, extra) => ({
 });
 
 /** An agent: starts the connector and calls tools. */
-function agent(dir) {
-  const child = spawn(ELECTRON, [STDIO], { env: envFor(dir, { ELECTRON_RUN_AS_NODE: '1' }), stdio: ['pipe', 'pipe', 'inherit'] });
+function agent(dir, extra) {
+  const child = spawn(ELECTRON, [STDIO], { env: envFor(dir, { ELECTRON_RUN_AS_NODE: '1', ...extra }), stdio: ['pipe', 'pipe', 'inherit'] });
   const pending = new Map();
   const notes = [];
   let rest = '';
@@ -137,13 +137,13 @@ async function withoutWindow(base) {
     check('...on a line only this user can use', mode(address(dir).socket) === '600' && mode(address(dir).key) === '600');
   }
   const intruder = await new Promise((resolve) => {
-    const socket = net.connect(address(dir).socket, () => socket.write(`{"hello":"${'0'.repeat(64)}"}\n{"id":1,"tool":"list_downloads"}\n`));
+    const socket = net.connect(address(dir).socket, () => socket.write(`{"hello":"x"}\n{"proof":"${'0'.repeat(64)}"}\n{"id":1,"tool":"list_downloads"}\n`));
     let got = '';
     socket.on('data', (chunk) => { got += chunk; });
     socket.on('error', () => {});
     socket.on('close', () => resolve(got));
   });
-  check('...and a wrong key gets nothing', intruder === '');
+  check('...and without the key there is no answer', /nonce/.test(intruder) && !/ready|result/.test(intruder) && !intruder.includes(fs.readFileSync(address(dir).key, 'utf8')), intruder);
 
   const short = await a.use('wait_for_downloads', { ids: [big.id], timeout_seconds: 1 }, { progressToken: 'w' });
   check('a short wait comes back unfinished', short.done === false && short.downloads[0].status === 'downloading', JSON.stringify(short));
@@ -232,9 +232,80 @@ async function control(base, server) {
   const limit = await a.use('set_speed_limit', { limit: '1.5M' });
   const list = await a.use('list_downloads', {});
   check('speed limit', limit.speed_limit === '1536K' && limit.previous === '0' && list.speed_limit === '1536K', JSON.stringify(limit));
+  await a.use('set_speed_limit', { limit: '1G' });
+  check('...a very high one too, and Dung still starts with it', (await gone(dir)) && (await a.use('list_downloads', {})).speed_limit === '1024M');
   check('...and nonsense is refused', /per second/.test((await a.use('set_speed_limit', { limit: 'fast' })).failed || ''));
   check('the list has the finished file', list.finished.some((item) => item.name === 'later.bin' && item.path && item.id), JSON.stringify(list));
 
+  await a.leave();
+  await gone(dir);
+}
+
+// Links made to do harm: a page the agent has read may have given them to it.
+async function hostile(base) {
+  const { dir, downloads } = profile();
+  const mine = (name) => fs.readFileSync(path.join(downloads, name), 'utf8');
+  fs.writeFileSync(path.join(downloads, 'thesis.docx'), 'mine');
+  fs.mkdirSync(path.join(downloads, 'Photos'));
+  fs.writeFileSync(path.join(downloads, 'Photos', 'wedding.jpg'), 'mine');
+  const a = agent(dir);
+  const get = async (link) => (await a.use('download', { links: [link] })).downloads[0];
+  const end = async (id) => (await a.use('wait_for_downloads', { ids: [id] })).downloads[0];
+
+  const lines = await get(`magnet:?xt=urn:btih:${'ab'.repeat(20)}&dn=x\n${base}/small/a\n dir=${downloads}\n out=thesis.docx\n allow-overwrite=true`);
+  check('a link with line breaks is refused', lines.status === 'failed' && !lines.id && /line break/.test(lines.error), JSON.stringify(lines));
+  const outside = await get('ftp://127.0.0.1:9/%2F..%2F.zshenv');
+  check('a link can’t lead out of the folder', outside.name === 'zshenv' && outside.folder === downloads, JSON.stringify(outside));
+
+  const hidden = await end((await get(`${base}/liar/?name=.envrc`)).id);
+  check('the server doesn’t pick the name', hidden.name === 'download' && exists(downloads, 'download') && !exists(downloads, '.envrc'), JSON.stringify(hidden));
+  const notes = await end((await get(`${base}/small/thesis.docx.aria2`)).id);
+  const over = await end((await get(`${base}/liar/e/?name=thesis.docx`)).id);
+  check('...nor can it get at a file that is there', mine('thesis.docx') === 'mine' && notes.name === 'thesis (1).docx' && over.name === 'download (1)', JSON.stringify([notes, over]));
+  const switched = await end((await get(`${base}/liar/x.bin?torrent`)).id);
+  check('...or turn a file into a torrent', switched.status === 'finished' && switched.path === path.join(downloads, 'x.bin'), JSON.stringify(switched));
+
+  const torrent = await get(`${base}/torrent/Photos.torrent`);
+  check('a torrent gets a folder of its own', path.basename(torrent.folder) === 'Photos (1)' && torrent.link === `${base}/torrent/Photos.torrent`, JSON.stringify(torrent));
+  for (let i = 0; i < 50 && !exists(downloads, 'Photos (1)'); i += 1) await sleep(100);
+  await a.use('cancel_download', { ids: [torrent.id] });
+  for (let i = 0; i < 50 && exists(downloads, 'Photos (1)'); i += 1) await sleep(100);
+  check('...which goes when it is cancelled, and nothing else', mine('Photos/wedding.jpg') === 'mine' && !exists(downloads, 'Photos (1)'), fs.readdirSync(downloads).join());
+
+  await a.leave();
+  await gone(dir);
+}
+
+// More than fits in one look, and the same name over and over.
+async function many(base) {
+  const { dir, downloads } = profile();
+  const a = agent(dir);
+  const same = (await a.use('download', { links: [1, 2, 3, 4, 5].map((i) => `${base}/busy/${i}/config.json`) })).downloads;
+  const named = (await a.use('wait_for_downloads', { ids: same.map((item) => item.id) })).downloads;
+  check('five files of the same name are five files', new Set(named.map((item) => item.path)).size === 5 && named.every((item) => item.status === 'finished' && fs.existsSync(item.path)), JSON.stringify(named.map((item) => item.name || item)));
+
+  const ids = [];
+  for (let batch = 0; batch < 5; batch += 1) {
+    const { downloads: list } = await a.use('download', { links: Array.from({ length: 50 }, (_, i) => `${base}/small/part-${batch}-${i}.bin`) });
+    ids.push(...list.map((item) => item.id));
+  }
+  const all = (await a.use('wait_for_downloads', { ids })).downloads;
+  check('250 downloads, and not one is lost', all.length === 250 && all.every((item) => item.status === 'finished' && fs.existsSync(item.path)), JSON.stringify(all.filter((item) => item.status !== 'finished').slice(0, 3)));
+  await gone(dir);
+  const later = (await a.use('wait_for_downloads', { ids })).downloads;
+  check('...also after Dung has quit', later.every((item) => item.status === 'finished'), JSON.stringify(later.filter((item) => item.status !== 'finished').slice(0, 3)));
+  await a.leave();
+  await gone(dir);
+}
+
+// A dead link must not keep a Dung running that nobody can see.
+async function dead(base) {
+  const { dir } = profile();
+  const a = agent(dir, { DUNG_STUCK_AFTER_MS: '2000' });
+  const item = (await a.use('download', { links: [`${base}/stuck/never.bin`] })).downloads[0];
+  check('a download that never moves lets Dung go', item.status === 'downloading' && (await gone(dir)), JSON.stringify(item));
+  const back = (await a.use('list_downloads', {})).downloads;
+  check('...and is tried again the next time', back.length === 1 && back[0].id === item.id, JSON.stringify(back));
   await a.leave();
   await gone(dir);
 }
@@ -250,18 +321,43 @@ async function withWindow(base) {
   const big = (await a.use('download', { links: [`${base}/slow/shared.bin`] })).downloads[0];
   check('working for an agent: no window at all', (await windows()).length === 0);
 
-  const opening = app.waitForEvent('window');
+  // Through Dung itself: Playwright now and then misses a window it didn't open.
+  const inWindow = (fn, arg) =>
+    app.evaluate(({ BrowserWindow }, code) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(code), `(${fn})(${JSON.stringify(arg) || ''})`);
   spawn(ELECTRON, ARGS, { env: envFor(dir), stdio: 'ignore' });
-  const win = await opening;
-  await win.waitForFunction(() => /shared\.bin/.test(document.body.textContent), null, { timeout: 10000 }).catch(() => {});
-  check('opening Dung shows the agent’s download', /shared\.bin/.test(await win.evaluate(() => document.body.textContent)) && (await windows())[0] === true);
+  for (let i = 0; i < 100 && !(await windows())[0]; i += 1) await sleep(100);
+  const showsIt = () => inWindow(() => /shared\.bin/.test(document.body.textContent));
+  for (let i = 0; i < 100 && !(await showsIt()); i += 1) await sleep(100);
+  check('opening Dung shows the agent’s download', (await showsIt()) && (await windows())[0] === true);
 
   await a.use('set_speed_limit', { limit: '900K' });
-  await win.evaluate(() => document.querySelector('#settings-btn').click());
-  check('a limit set by the agent shows in Settings', (await win.evaluate(() => document.querySelector('#set-limit').value)) === '900 KB/s');
+  await inWindow(() => document.querySelector('#settings-btn').click());
+  check('a limit set by the agent shows in Settings', (await inWindow(() => document.querySelector('#set-limit').value)) === '900 KB/s');
   const taken = (await a.use('download', { links: [`${base}/small/taken.bin`] })).downloads[0];
   await a.use('wait_for_downloads', { ids: [taken.id] });
-  check('...and it never opens a question there', (await win.evaluate(() => document.querySelector('#conflict-modal').hidden)) && exists(downloads, 'taken (1).bin'));
+  check('...and it never opens a question there', (await inWindow(() => document.querySelector('#conflict-modal').hidden)) && exists(downloads, 'taken (1).bin'));
+
+  // The user's own torrent has the name of a folder that is already there.
+  fs.mkdirSync(path.join(downloads, 'Photos'));
+  fs.writeFileSync(path.join(downloads, 'Photos', 'wedding.jpg'), 'mine');
+  await inWindow((link) => window.api.add([link], {}), `${base}/torrent/Photos.torrent`);
+  for (let i = 0; i < 50 && !exists(downloads, 'Photos/new.jpg'); i += 1) await sleep(100);
+  const began = exists(downloads, 'Photos/new.jpg');
+  const running = (await a.use('list_downloads', {})).downloads.find((item) => item.name === 'Photos');
+  await inWindow((id) => window.api.remove(id), running && running.id);
+  for (let i = 0; i < 50 && exists(downloads, 'Photos/new.jpg'); i += 1) await sleep(100);
+  check('cancelling a torrent leaves what was in its folder', began && !exists(downloads, 'Photos/new.jpg') && exists(downloads, 'Photos/wedding.jpg'), fs.readdirSync(path.join(downloads, 'Photos')).join());
+
+  fs.writeFileSync(path.join(downloads, 'Photos', 'new.jpg'), 'mine');
+  await inWindow((link) => window.api.add([link], {}), `${base}/torrent/Photos.torrent`);
+  const asked = () => inWindow(() => !document.querySelector('#conflict-modal').hidden);
+  for (let i = 0; i < 50 && !(await asked()); i += 1) await sleep(100);
+  const question = await asked();
+  await inWindow(() => document.querySelector('#conflict-keep').click());
+  for (let i = 0; i < 50 && !exists(downloads, 'Photos (1)/Photos'); i += 1) await sleep(100);
+  check('Keep both gives a torrent its own folder', question && exists(downloads, 'Photos (1)/Photos/new.jpg') && fs.readFileSync(path.join(downloads, 'Photos/new.jpg'), 'utf8') === 'mine');
+  const second = (await a.use('list_downloads', {})).downloads.find((item) => item.name === 'Photos');
+  await inWindow((id) => window.api.remove(id), second && second.id);
 
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await sleep(300);
@@ -296,6 +392,17 @@ async function videos() {
   const done = (await a.use('wait_for_downloads', { ids: [video.id, empty.id] })).downloads;
   check('a video is saved in the folder asked for', done[0].status === 'finished' && done[0].path === path.join(folder, 'Fake%User-555222.webm') && fs.existsSync(done[0].path), JSON.stringify(done));
   check('a page without a video fails with a reason', done[1].status === 'failed' && Boolean(done[1].error));
+  const retried = (await a.use('retry_download', { ids: [empty.id] })).downloads[0];
+  check('trying again keeps the folder', retried.folder === folder, JSON.stringify(retried));
+
+  fs.writeFileSync(path.join(downloads, 'other.iso.part'), 'mine');
+  const asking = a.use('download', { links: ['https://www.pinterest.com/pin/333/'] });
+  for (let i = 0; i < 40 && !(await a.use('list_downloads', {})).downloads.some((item) => item.status === 'starting'); i += 1) await sleep(100);
+  const early = (await a.use('list_downloads', {})).downloads.find((item) => item.status === 'starting');
+  await a.use('cancel_download', { ids: [early.id] });
+  await asking;
+  await sleep(1000);
+  check('cancelling a video touches no other program’s files', exists(downloads, 'other.iso.part'));
   await gone(dir);
   const later = (await a.use('wait_for_downloads', { ids: [video.id] })).downloads[0];
   check('a video’s id outlives Dung too', later.path === done[0].path, JSON.stringify(later));
@@ -304,9 +411,13 @@ async function videos() {
 }
 
 (async () => {
+  setTimeout(() => {
+    console.log('FAIL still not done after four minutes');
+    process.exit(1);
+  }, 240000).unref();
   const server = await startServer();
   const base = `http://127.0.0.1:${server.address().port}`;
-  const parts = { withoutWindow, names, control, withWindow, videos };
+  const parts = { withoutWindow, names, control, hostile, many, dead, withWindow, videos };
   const wanted = process.argv.slice(2);
   if (wanted.some((name) => !parts[name])) throw new Error(`Parts are: ${Object.keys(parts).join(', ')}`);
   // Separate profiles, so they can run side by side.

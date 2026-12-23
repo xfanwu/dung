@@ -4,16 +4,17 @@
  * The private line between the MCP connector and the running Dung.
  *
  * A socket in Dung's profile folder (a named pipe on Windows), never a network
- * port: web pages can reach those. Whoever connects first has to show the key
- * from a file only this user can read; it changes at every start.
+ * port: web pages can reach those. Both sides first prove that they know the
+ * key from a file only this user can read; it changes at every start.
  *
- * One JSON message per line. The connector sends { hello: key }, then
- * { id, tool, args } and { id, cancel }. Dung answers { ready }, then for each
- * request { id, got } followed by { id, progress }… and { id, result } or
+ * One JSON message per line. The connector sends { hello: nonce }, Dung answers
+ * { nonce, proof }, the connector { proof }, Dung { ready }. Then the connector
+ * sends { id, tool, args } and { id, cancel }, and Dung answers each request
+ * with { id, got }, followed by { id, progress }… and { id, result } or
  * { id, error }. { id, again } means Dung is just quitting: ask the next one.
  */
 
-const { createHash } = require('node:crypto');
+const { createHash, createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
@@ -62,7 +63,24 @@ const QUIT =
   'This request may not have been carried out. Downloads that had started continue the next time Dung runs.';
 const AGAIN = Symbol('again');
 
-/** One open line to Dung. Resolves once Dung has accepted the key. */
+/** Proves knowing the key without saying it: the name of a pipe can be guessed, and
+    another user could be the one listening there. */
+const proof = (key, side, nonce) => createHmac('sha256', key).update(`${side} ${nonce}`).digest('hex');
+const sameText = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+// Dung is being replaced by a newer one and must not be started until then.
+const UPDATING = 'updating';
+const UPDATE_MS = 180000;
+
+function isUpdating(profile) {
+  try {
+    return Date.now() - Number(fs.readFileSync(path.join(profile, UPDATING), 'utf8')) < UPDATE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** One open line to Dung. Resolves once both have shown that they know the key. */
 function connect(profile) {
   return new Promise((resolve, reject) => {
     const at = address(profile);
@@ -89,9 +107,23 @@ function connect(profile) {
         }),
     };
 
-    socket.on('connect', () => send({ hello: key }));
+    const nonce = randomBytes(16).toString('hex');
+    let known = false; // is it really Dung?
+    socket.on('connect', () => send({ hello: nonce }));
     readLines(socket, (text) => {
-      const message = JSON.parse(text);
+      let message;
+      try {
+        message = Object(JSON.parse(text));
+      } catch {
+        socket.destroy(); // not Dung
+        return;
+      }
+      if (!known) {
+        known = sameText(message.proof, proof(key, 'dung', nonce));
+        if (known) send({ proof: proof(key, 'agent', message.nonce) });
+        else socket.destroy();
+        return;
+      }
       if (message.ready) {
         clearTimeout(timer);
         resolve(line);
@@ -132,13 +164,15 @@ function createLink({ profile, launch }) {
   let opening = null;
 
   async function open() {
-    const deadline = Date.now() + START_MS;
+    let deadline = Date.now() + START_MS;
     let launchedAt = 0;
     while (Date.now() < deadline) {
       try {
         return await connect(profile);
       } catch {
-        if (Date.now() - launchedAt > RELAUNCH_MS) {
+        if (isUpdating(profile)) {
+          deadline = Date.now() + START_MS;
+        } else if (Date.now() - launchedAt > RELAUNCH_MS) {
           launchedAt = Date.now();
           launch();
         }
@@ -175,4 +209,4 @@ function createLink({ profile, launch }) {
   };
 }
 
-module.exports = { address, createLink, profileDir, readLines };
+module.exports = { UPDATING, address, createLink, profileDir, proof, readLines, sameText };

@@ -203,9 +203,9 @@ function ask(url, method, hops = 0, deadline = Date.now() + TIMEOUT_MS[method]) 
 }
 
 /**
- * Resolves { page, name, own }: is it a web page, the name to save it under
- * ('' = aria2's choice), and what aria2's choice would be ('' = not known, or
- * a torrent, which names its files itself).
+ * Resolves { page, name, own, torrent }: is it a web page, the name to save it
+ * under ('' = aria2's choice), what aria2's choice would be ('' = not known),
+ * and is it a torrent, which names its files itself.
  */
 async function peek(url) {
   // Some servers answer HEAD with an error or a generic page, and scripts often
@@ -216,18 +216,18 @@ async function peek(url) {
     if (!seen || !seen.ok) continue;
     const suspect = HTML_TYPE.test(seen.type) && !/^\s*attachment\b/i.test(seen.disposition);
     if (suspect && method === 'HEAD') continue;
-    if (suspect && /^(?:\u00ef\u00bb\u00bf)?\s*</.test(seen.start)) return { page: true, name: '', own: '' };
+    if (suspect && /^(?:\u00ef\u00bb\u00bf)?\s*</.test(seen.start)) return { page: true, name: '', own: '', torrent: false };
     // aria2 opens torrents by itself and names what is inside.
     if (/^application\/x-bittorrent\b/i.test(seen.type) || /\.torrent$/i.test(lastSegment(seen.finalUrl))) {
-      return { page: false, name: '', own: '' };
+      return { page: false, name: '', own: '', torrent: true };
     }
-    return { page: false, name: chooseName({ url, ...seen }), own: lastSegment(seen.finalUrl) };
+    return { page: false, name: chooseName({ url, ...seen }), own: lastSegment(seen.finalUrl), torrent: false };
   }
   // No answer (aria2 will say why): a link that names a file is still the best guess, since a
   // redirect may lead aria2 to a nameless address.
   const asked = lastSegment(url);
   const torrent = /\.torrent$/i.test(asked);
-  return { page: false, name: extensionOf(asked) && !torrent ? asked : '', own: torrent ? '' : asked };
+  return { page: false, name: extensionOf(asked) && !torrent ? asked : '', own: torrent ? '' : asked, torrent };
 }
 
-module.exports = { peek, dispositionName, chooseName };
+module.exports = { peek, dispositionName, chooseName, lastSegment };

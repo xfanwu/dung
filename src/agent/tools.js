@@ -38,7 +38,7 @@ const TOOLS = [
     title: 'Download files',
     description:
       'Start downloading one or more links. Returns at once with an id for each download; use wait_for_downloads to get the finished files. ' +
-      'Existing files are never overwritten: if the name is taken, the new file is saved next to it as "name (1)".',
+      'Existing files are never overwritten: if the name is taken, the new file is saved next to it as "name (1)". A torrent gets a folder of its own.',
     inputSchema: {
       type: 'object',
       properties: {

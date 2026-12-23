@@ -7,13 +7,17 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
+const { UPDATING, address, createLink, readLines } = require('../src/agent/link');
 const { createProtocol } = require('../src/agent/protocol');
 const { TOOLS } = require('../src/agent/tools');
 const { createConnector } = require('../src/main/agent-connect');
 const { resolveFolder, tidyName } = require('../src/main/agent-folder');
+const { createAgentServer } = require('../src/main/agent-server');
+const { limitFor } = require('../src/main/aria2');
 
 const WINDOWS = process.platform === 'win32';
 const tests = [];
@@ -197,6 +201,87 @@ test('names never start with a dot', () => {
   assert.equal(tidyName('..'), 'download');
   assert.equal(tidyName(' .env'), 'env');
   assert.equal(tidyName('a.zip'), 'a.zip');
+});
+
+test('names are only names', () => {
+  assert.equal(tidyName('/../.zshenv'), 'zshenv');
+  assert.equal(tidyName('..\\..\\a.txt'), 'a.txt');
+  assert.equal(tidyName('a.txt:hidden'), 'a.txthidden');
+  assert.equal(tidyName('a\nb\u0000.txt'), 'ab.txt');
+  assert.equal(tidyName('thesis.docx.aria2'), 'thesis.docx');
+  assert.equal(tidyName('.aria2'), 'aria2');
+  assert.equal(tidyName('NUL'), '_NUL');
+  assert.equal(tidyName('com1.txt'), '_com1.txt');
+  assert.equal(tidyName('console.log'), 'console.log');
+  assert.equal(tidyName('a.txt. .'), 'a.txt');
+  assert.equal(tidyName('模型 v1.2.bin'), '模型 v1.2.bin');
+  assert.equal(tidyName(`${'x'.repeat(400)}.tar.gz`), `${'x'.repeat(197)}.gz`);
+});
+
+test('speed limits the downloader takes', () => {
+  assert.deepEqual(['5M', '500k', '1G', '1024', '0', '', undefined, 'x', '1.5M', '999999999G'].map(limitFor), ['5M', '500K', '1024M', '1024', '0', '0', '0', '0', '0', '0']);
+});
+
+/* ---------- the line to Dung ---------- */
+
+const call = (link) => link.request('list_downloads', {}, { signal: new AbortController().signal, progress: () => {} });
+const serverFor = (profile, extra) => createAgentServer({ profile, run: async (tool) => ({ tool }), leaving: () => false, log: () => {}, ...extra });
+
+test('an agent and Dung find each other', async () => {
+  const profile = temp();
+  const server = serverFor(profile);
+  const link = createLink({ profile, launch: () => server.listen() });
+  assert.deepEqual(await call(link), { tool: 'list_downloads' });
+  server.close();
+});
+
+test('someone else at Dung’s address learns nothing', async () => {
+  const profile = temp();
+  fs.writeFileSync(address(profile).key, 'k'.repeat(64));
+  const heard = [];
+  const answers = ['{"ready":true,"nonce":"n","proof":"' + '0'.repeat(64) + '"}', 'hello?', '{"nonce":"n"}', '{"ready":true}', 'null'];
+  const imposter = net.createServer((socket) => {
+    socket.on('error', () => {});
+    readLines(socket, (line) => heard.push(line));
+    socket.write(`${answers[imposter.count++ % answers.length]}\n`);
+  });
+  imposter.count = 0;
+  await new Promise((resolve) => imposter.listen(address(profile).socket, resolve));
+  const link = createLink({ profile, launch: () => {} });
+  const waiting = call(link).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(imposter.count >= answers.length);
+  assert.ok(heard.length && heard.every((line) => /^\{"hello":"[0-9a-f]{32}"\}$/.test(line)), heard.join());
+
+  // The real Dung comes back.
+  await new Promise((resolve) => imposter.close(resolve));
+  const server = serverFor(profile);
+  server.listen();
+  await waiting;
+  assert.deepEqual(await call(link), { tool: 'list_downloads' });
+  server.close();
+});
+
+test('Dung isn’t started while it is being updated', async () => {
+  const profile = temp();
+  fs.writeFileSync(path.join(profile, UPDATING), String(Date.now()));
+  let launches = 0;
+  const server = serverFor(profile);
+  const link = createLink({ profile, launch: () => { launches += 1; } });
+  setTimeout(() => server.listen(), 700); // the new one
+  await call(link);
+  assert.equal(launches, 0);
+  server.close();
+});
+
+test('no agent line is no reason for Dung not to start', () => {
+  const file = path.join(temp(), 'file');
+  fs.writeFileSync(file, '');
+  const said = [];
+  const server = serverFor(path.join(file, 'profile'), { log: (line) => said.push(line) });
+  server.listen();
+  server.close();
+  assert.match(said.join(), /not available/);
 });
 
 /* ---------- connecting ---------- */

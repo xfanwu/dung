@@ -86,6 +86,26 @@ const num = (value) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
+/**
+ * A speed limit the way aria2 takes it: bytes, K or M per second. It refuses to
+ * start with anything else, "1G" included. '0' is no limit.
+ */
+function limitFor(value) {
+  const match = /^(\d{1,9})([KMG]?)$/i.exec(String(value || '0').trim());
+  if (!match) return '0';
+  const unit = match[2].toUpperCase();
+  const amount = Number(match[1]);
+  if (amount * { '': 1, K: 2 ** 10, M: 2 ** 20, G: 2 ** 30 }[unit] > 2 ** 40) return '0';
+  return unit === 'G' ? `${amount * 1024}M` : `${amount}${unit}`;
+}
+
+// All of aria2's answer that Dung reads. The rest (a map of every piece) is
+// most of its size.
+const KEYS = [
+  'gid', 'status', 'totalLength', 'completedLength', 'downloadSpeed', 'connections', 'errorCode', 'errorMessage',
+  'dir', 'files', 'bittorrent', 'infoHash', 'following', 'followedBy', 'seeder',
+];
+
 function magnetFor(raw) {
   return raw.infoHash ? `magnet:?xt=urn:btih:${String(raw.infoHash).toLowerCase()}` : '';
 }
@@ -150,6 +170,7 @@ class Aria2 extends EventEmitter {
     this.defaultConnections = 4;
     this.meta = new Map();
     this.magnets = new Map(); // info hash -> the magnet link as it was pasted
+    this.links = new Map(); // gid -> its link, for the torrent that comes out of a .torrent file
   }
 
   get running() {
@@ -196,7 +217,7 @@ class Aria2 extends EventEmitter {
       `--max-connection-per-server=${connections}`,
       `--split=${split}`,
       '--min-split-size=8M',
-      `--max-overall-download-limit=${options.globalLimit || '0'}`,
+      `--max-overall-download-limit=${limitFor(options.globalLimit)}`,
       '--check-certificate=true',
       '--follow-torrent=mem',
       // Stop seeding as soon as a torrent finishes. aria2's default seeds until
@@ -325,9 +346,9 @@ class Aria2 extends EventEmitter {
     this.polling = true;
     try {
       const [active, waiting, stopped, global] = await Promise.all([
-        this.rpc('aria2.tellActive'),
-        this.rpc('aria2.tellWaiting', [0, 200]),
-        this.rpc('aria2.tellStopped', [0, 200]),
+        this.rpc('aria2.tellActive', [KEYS]),
+        this.rpc('aria2.tellWaiting', [0, 5000, KEYS]),
+        this.rpc('aria2.tellStopped', [0, 1000, KEYS]), // aria2 keeps 1000
         this.rpc('aria2.getGlobalStat'),
       ]);
 
@@ -343,7 +364,7 @@ class Aria2 extends EventEmitter {
               maxConnectionPerServer: this.defaultConnections,
             });
             // aria2 only keeps the hash; the pasted link also has the trackers.
-            if (item.torrent) item.url = this.magnets.get(String(raw.infoHash).toLowerCase()) || item.url;
+            if (item.torrent) item.url = this.magnets.get(String(raw.infoHash).toLowerCase()) || this.links.get(raw.following) || item.url;
             return item;
           }),
         global: {
@@ -368,9 +389,15 @@ class Aria2 extends EventEmitter {
   }
 
   async add(urls, options = {}) {
+    // aria2 keeps its list of downloads as lines of text. A line break in a link
+    // would add a line there: another download, with options of its own.
+    if ([...urls, ...Object.values(options)].some((text) => /[\u0000-\u001f\u007f]/.test(String(text)))) {
+      throw new Error('That link is broken: there is a line break or another invisible character in it.');
+    }
     const gid = await this.rpc('aria2.addUri', [urls, options]);
     const magnet = /^magnet:\?.*?xt=urn:btih:([a-f0-9]{40})/i.exec(urls[0]);
     if (magnet) this.magnets.set(magnet[1].toLowerCase(), urls[0]);
+    else this.links.set(gid, urls[0]);
 
     // aria2 does not report per-download split/connection settings through
     // tellStatus, so remember what this download was actually created with.
@@ -424,6 +451,15 @@ class Aria2 extends EventEmitter {
     }
   }
 
+  /** The full paths of a download's files. */
+  async files(gid) {
+    try {
+      return (await this.rpc('aria2.getFiles', [gid])).map((one) => path.normalize(one.path));
+    } catch {
+      return [];
+    }
+  }
+
   async clearResult(gid) {
     try {
       return await this.rpc('aria2.removeDownloadResult', [gid]);
@@ -467,3 +503,4 @@ function delay(ms) {
 
 module.exports = Aria2;
 module.exports.findAria2 = findAria2;
+module.exports.limitFor = limitFor;

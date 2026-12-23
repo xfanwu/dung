@@ -166,16 +166,20 @@ agent ── stdin/stdout ── src/agent/stdio.js ── private socket ──
 ```
 
 - **The connector** (`src/agent/`) only passes messages on. When no Dung is running it starts one with
-  `--background`: no window, no Dock icon. That one quits a minute after its last download and last call.
-- **The socket** is `agent.sock` in the app data folder (a named pipe on Windows), and a caller must first send
-  the key in `agent.key`. Both can be read only by the same user. Nothing listens on the network.
+  `--background`: no window, no Dock icon. That one quits a minute after its last download and last call, or when
+  nothing has come in for half an hour (it goes on the next time Dung runs). While "Restart to update" replaces
+  Dung, the file `updating` tells the connectors to wait instead of starting the old one.
+- **The socket** is `agent.sock` in the app data folder (a named pipe on Windows). Both sides first prove that they
+  know the key in `agent.key`, without sending it. Only the same user can read it. Nothing listens on the network.
 - **Tools** (`src/agent/tools.js`): `download`, `list_downloads`, `wait_for_downloads`, `pause_download`,
   `resume_download`, `cancel_download`, `retry_download`, `set_speed_limit`. `wait_for_downloads` answers after
   45 seconds by default, because many agents give up on a tool after a minute; they call it again.
 - **Ids stay valid.** aria2 gives a new id when a download is started anew (slow link, magnet, taken name, retry).
   `ids.json` maps the old one to the new one.
 - **Limits** (`agent-folder.js`): only the home folder, the download folder and other drives; no hidden or
-  system folders, and no file names that start with a dot. Existing files are never overwritten.
+  system folders. Links may come from a page that means harm, so for an agent Dung always picks the file name
+  itself (`placeFor` in `main.js`): never a path, never one that starts with a dot, never one that is taken. A
+  torrent names its files itself and gets a new folder. A file that turns out to be a torrent stays a file.
 - **Versions:** MCP `2026-07-28`, and the ones with a handshake back to `2024-11-05`. Written by hand in
   `src/agent/protocol.js`; there are no runtime dependencies.
 - **Connect** (`agent-connect.js`) uses the `claude` and `codex` commands, and adds one entry to the JSON file of

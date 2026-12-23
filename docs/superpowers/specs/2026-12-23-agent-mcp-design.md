@@ -45,7 +45,8 @@ An agent can be misled by what it reads, so what it may do is narrow:
   drive. Never in hidden folders, `~/Library` or `AppData`. Symlinks are followed before checking.
 - Dung picks the file name, never the server at the last moment; leading dots are dropped.
 - The socket is in the profile folder (0600) or a named pipe on Windows, and every connection must
-  present a random key from a 0600 file that changes at each start.
+  prove that they know a random key from a 0600 file that changes at each start. Dung proves it too, so a
+  stranger at the same address learns nothing.
 
 ## Protocol
 

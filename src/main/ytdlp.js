@@ -156,6 +156,7 @@ function safeName(value, fallback = 'video') {
   const cleaned = String(value || '')
     .replace(/[\\/:*?"<>|]+/g, '')
     .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+/, '') // never a hidden file
     .trim()
     .slice(0, 80);
   return cleaned || fallback;

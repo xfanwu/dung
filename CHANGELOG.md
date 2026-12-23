@@ -10,6 +10,13 @@
 
 ### Fixed
 - **Windows: Dung didn't recognize its own files.** The downloader writes paths as `C:/…` and Windows as `C:\…`, so Dung missed, for example, that a file it was about to overwrite was still being downloaded.
+- **Cancelling a torrent moves only its own files to the Trash.** If a folder of the same name was already there, everything in it used to go too.
+- Cancelling a video early no longer moves other programs' `.part` files to the Trash.
+- A link with a line break in it (inside a `thunder://` link, for example) is refused. It could have added downloads of its own, with other settings, to Dung's list.
+- A speed limit in GB/s kept Dung from starting the next time.
+- With more than 200 downloads, the newest finished ones were missing from the list and from History.
+- *Try again* on a video or torrent uses the folder it was in, also if you have changed the download folder since.
+- *Keep both* works for torrents: the second one gets a folder of its own.
 
 ## 1.8.3 — Any file, any type
 

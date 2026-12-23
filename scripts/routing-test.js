@@ -136,9 +136,9 @@ async function peeks() {
   }
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
-  assert.deepStrictEqual(await peek(`${base}/file`), { page: false, name: '', own: 'file' }, 'unreachable');
-  assert.deepStrictEqual(await peek(`${base}/a.zip`), { page: false, name: 'a.zip', own: 'a.zip' }, 'unreachable, but named');
-  assert.deepStrictEqual(await peek(`${base}/a.torrent`), { page: false, name: '', own: '' }, 'a torrent names its own files');
+  assert.deepStrictEqual(await peek(`${base}/file`), { page: false, name: '', own: 'file', torrent: false }, 'unreachable');
+  assert.deepStrictEqual(await peek(`${base}/a.zip`), { page: false, name: 'a.zip', own: 'a.zip', torrent: false }, 'unreachable, but named');
+  assert.deepStrictEqual(await peek(`${base}/a.torrent`), { page: false, name: '', own: '', torrent: true }, 'a torrent names its own files');
 }
 
 // Picture and sound are two files, each counted 0-100% by yt-dlp: together they

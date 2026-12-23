@@ -11,6 +11,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const Aria2 = require('./aria2');
+const { limitFor } = Aria2;
 const { findAria2 } = Aria2;
 const { installAria2 } = require('./installer');
 const { resolveX, isXUrl } = require('./resolvers/x');
@@ -19,9 +20,10 @@ const { prepareUpdate, launchDetached } = require('./self-update');
 const { loadTrackers } = require('./trackers');
 const { isExtractorUrl, findYtDlp, findFfmpeg, downloadUrl: ytdlpDownloadUrl, probe, startDownload, safeName } = require('./ytdlp');
 const { classify, directLink } = require('./routing');
-const { peek } = require('./peek');
+const { lastSegment, peek } = require('./peek');
 const { createBackground } = require('./background');
 const { createActions } = require('./agent-actions');
+const { UPDATING } = require('../agent/link');
 const { createAgentServer } = require('./agent-server');
 const { createConnector } = require('./agent-connect');
 const { tidyName } = require('./agent-folder');
@@ -342,7 +344,15 @@ const background = createBackground({
   log: writeLog,
 });
 
+let reopening = false;
+
 function showWindow() {
+  // An unseen Dung on its way out: come back as a normal one.
+  if (leaving && !win) {
+    if (!reopening) app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== '--background') });
+    reopening = true;
+    return;
+  }
   background.leave();
   if (app.dock && !app.dock.isVisible()) app.dock.show();
   if (!win || win.isDestroyed()) {
@@ -553,12 +563,22 @@ const continues = new Map(); // aria2 gid -> the "sniffing" row it took over fro
 // becomes its files, a taken name or a retry starts it anew. An AI agent keeps
 // the id it was given, so remember where each one went (also after a restart).
 let replaced = new Map(); // id -> the id that took over
-const forAgent = new Set(); // aria2 gids an agent asked for
+let forAgent = new Set(); // aria2 gids an agent asked for
+
+function saveIds() {
+  writeJson(file('ids.json'), { next: [...replaced].slice(-2000), agent: [...forAgent].slice(-2000) });
+}
 
 function replace(from, to) {
   if (from === to || replaced.get(from) === to) return;
   replaced.set(from, to);
-  writeJson(file('ids.json'), [...replaced].slice(-500));
+  if (forAgent.has(from)) forAgent.add(to);
+  saveIds();
+}
+
+function markForAgent(gid) {
+  forAgent.add(gid);
+  saveIds();
 }
 
 function currentId(id) {
@@ -604,9 +624,10 @@ function detectConflicts(items) {
       hiddenResults.add(item.gid);
       if (aria) aria.clearResult(item.gid);
       if (item.url && !(writer && item.url === writer.url) && aria) {
-        const out = uniqueName(dir, path.basename(target));
-        aria.add([item.url], { dir, out }).then((gid) => replace(item.gid, gid), (err) => writeLog(`[rename] ${err.message}`));
-        writeLog(`[rename] ${path.basename(target)} is taken; downloading ${item.url} as ${out}`);
+        const place = besides({ dir, name: path.basename(target), torrent: item.torrent });
+        aria.add([item.url], { ...place, ...(forAgent.has(item.gid) ? asIs(item.torrent) : {}) })
+          .then((gid) => replace(item.gid, gid), (err) => writeLog(`[rename] ${err.message}`));
+        writeLog(`[rename] ${path.basename(target)} is taken; downloading ${item.url} as ${place.out || place.dir}`);
       } else {
         if (writer) replace(item.gid, writer.gid);
         writeLog(`[duplicate] ${path.basename(target)} is already downloading; dropped ${item.gid}`);
@@ -621,6 +642,7 @@ function detectConflicts(items) {
       name: item.name || path.basename(target),
       path: target,
       dir,
+      torrent: Boolean(item.torrent),
     };
 
     conflicts.set(item.gid, info);
@@ -648,18 +670,45 @@ function conflictFromError(message, url, target) {
   return info;
 }
 
-function uniqueName(dir, name) {
+/* Names given to a download that aria2 hasn't started yet: several links of the
+   same name can arrive at once, and each needs its own. */
+const RESERVED_MS = 30000;
+const reserved = new Map(); // path -> since when
+
+const samePath = (target) => (process.platform === 'linux' ? target : target.toLowerCase());
+
+function isTaken(target) {
+  // lstat: a link that leads nowhere is taken too, or the file would land there.
+  const present = (one) => Boolean(fs.lstatSync(one, { throwIfNoEntry: false }));
+  return Date.now() - (reserved.get(samePath(target)) || 0) < RESERVED_MS || present(target) || present(`${target}.aria2`) || isBusyPath(target);
+}
+
+/** `name` if it is free in `dir`, else "name (1)" and so on. Kept for the caller. */
+function freeName(dir, name, first = 0) {
   const ext = path.extname(name);
   const stem = ext ? name.slice(0, -ext.length) : name;
-
-  for (let i = 1; i < 10000; i += 1) {
-    const candidate = `${stem} (${i})${ext}`;
-    const target = path.join(dir, candidate);
-    if (!fs.existsSync(target) && !fs.existsSync(`${target}.aria2`)) return candidate;
+  let free = `${stem} (${Date.now()})${ext}`;
+  for (let i = first; i < 10000; i += 1) {
+    const candidate = i ? `${stem} (${i})${ext}` : name;
+    if (isTaken(path.join(dir, candidate))) continue;
+    free = candidate;
+    break;
   }
-
-  return `${stem} (${Date.now()})${ext}`;
+  for (const [target, at] of reserved) if (Date.now() - at >= RESERVED_MS) reserved.delete(target);
+  reserved.set(samePath(path.join(dir, free)), Date.now());
+  return free;
 }
+
+/** Where a second copy goes. A torrent names its files itself, so it gets a folder. */
+function besides({ dir, name, torrent }) {
+  const free = freeName(dir, name, 1);
+  return torrent ? { dir: path.join(dir, free) } : { dir, out: free };
+}
+
+/* For an agent a link is what it looked like when Dung checked it. A server that
+   then sends a torrent or a list of links instead gets it saved as a file, and
+   doesn't choose more files, or their names. */
+const asIs = (torrent) => ({ 'follow-metalink': 'false', ...(torrent ? {} : { 'follow-torrent': 'false' }) });
 
 const STATUS_FOR_ROW = {
   probing: 'probing',
@@ -702,7 +751,7 @@ function fileExists(target) {
   if (hit && now - hit.at < 2000) return hit.exists;
   const exists = fs.existsSync(target);
   existsCache.set(target, { at: now, exists });
-  if (existsCache.size > 500) existsCache.delete(existsCache.keys().next().value);
+  if (existsCache.size > 5000) existsCache.delete(existsCache.keys().next().value);
   return exists;
 }
 
@@ -774,28 +823,57 @@ ipcMain.handle('file:untrash', (_event, token) => {
    the partial file and aria2's .aria2 progress file. Only when that progress
    file exists, i.e. Dung really made the partial — a file of the user's that
    merely shares the name (a conflict) is never touched. */
-async function trashPartials(item) {
+async function trashPartials(item, files) {
   if (!item || !item.path) return;
   const control = `${item.path}.aria2`;
   // Give aria2 a moment to close the file after removing the download.
   await new Promise((resolve) => setTimeout(resolve, 600));
   if (!fs.existsSync(control)) return;
   try {
-    await trashPaths([item.path, control]);
+    // A torrent can share its folder with files that were there before.
+    const own = new Set(files.map(samePath));
+    const whole = !item.torrent || !hasOthers(item.path, own);
+    await trashPaths([...(whole ? [item.path] : files), control]);
+    if (!whole) removeEmpty(files.map((one) => path.dirname(one)), item.dir);
+    if (madeFolders.has(item.dir)) removeEmpty([item.dir], path.dirname(item.dir));
     writeLog(`[cancel] moved the partial ${path.basename(item.path)} to the Trash`);
   } catch (err) {
     writeLog(`[cancel] could not trash the partial ${item.path}: ${err.message}`);
   }
 }
 
+const madeFolders = new Set(); // Dung made them, one for each torrent of an agent
+
+/** Is there anything in `target` that isn't one of `own`? */
+function hasOthers(target, own) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (stat.isDirectory()) return fs.readdirSync(target).some((name) => hasOthers(path.join(target, name), own));
+  return !own.has(samePath(target)) && !/^(?:\.DS_Store|desktop\.ini|Thumbs\.db)$/i.test(path.basename(target));
+}
+
+/** Removes `folders` and what is above them, up to `top`, as far as they are empty. */
+function removeEmpty(folders, top) {
+  for (let folder of new Set(folders)) {
+    try {
+      for (; folder.length > top.length; folder = path.dirname(folder)) fs.rmdirSync(folder);
+    } catch {
+      /* not empty, or already gone */
+    }
+  }
+}
+
 // Every download as the window shows it (and an agent sees it).
-function visibleItems() {
-  return [
-    ...(lastPayload.items || []).filter((item) => !conflicts.has(item.gid) && !hiddenResults.has(item.gid)),
-    ...externalItems(),
-  ]
-    .filter((item) => !hiddenPaths.has(item.path))
-    .map((item) => withPresence(continues.has(item.gid) ? { ...item, from: continues.get(item.gid) } : item));
+const isVisible = (item) => !conflicts.has(item.gid) && !hiddenResults.has(item.gid) && !hiddenPaths.has(item.path);
+const dressed = (item) => withPresence(continues.has(item.gid) ? { ...item, from: continues.get(item.gid) } : item);
+const visibleItems = () => [...(lastPayload.items || []), ...externalItems()].filter(isVisible).map(dressed);
+
+// The window draws a row for each, so it gets what someone could look through.
+function rowsToShow() {
+  const items = visibleItems();
+  const newest = new Set(items.filter((item) => item.status === 'complete' || item.status === 'error').slice(-SHOWN));
+  let unfinished = 0;
+  return items.filter((item) => newest.has(item) || (item.status !== 'complete' && item.status !== 'error' && (unfinished += 1) <= SHOWN));
 }
 
 function broadcast(force = false) {
@@ -804,10 +882,11 @@ function broadcast(force = false) {
   lastBroadcast = now;
 
   send('engine:update', {
-    items: visibleItems(),
+    items: rowsToShow(),
     global: lastPayload.global,
     history: history
       .filter((entry) => !hiddenPaths.has(entry.path))
+      .slice(0, HISTORY_SHOWN)
       .map((entry) => ({ ...entry, missing: !fileExists(entry.path) })),
   });
 }
@@ -820,10 +899,20 @@ const offeredLinks = new Set();
 
 function linkName(url) {
   if (/^magnet:/i.test(url)) {
-    const dn = /[?&]dn=([^&]+)/i.exec(url);
-    return dn ? decodeURIComponent(dn[1].replace(/\+/g, ' ')) : 'a torrent';
+    return torrentLabel(url) || 'a torrent';
   }
   return nameFromUrl(url);
+}
+
+/** What a magnet link or the address of a .torrent file calls itself, or ''. */
+function torrentLabel(url) {
+  if (!/^magnet:/i.test(url)) return lastSegment(url).replace(/\.torrent$/i, '');
+  const dn = /[?&]dn=([^&]+)/i.exec(url);
+  try {
+    return dn ? decodeURIComponent(dn[1].replace(/\+/g, ' ')) : '';
+  } catch {
+    return '';
+  }
 }
 
 function checkClipboard() {
@@ -969,6 +1058,7 @@ async function runExtractorJob(job) {
   });
 
   job.child = child;
+  job.stem = base;
 
   child.on('close', (code) => {
     job.child = null;
@@ -1010,14 +1100,14 @@ function cancelJob(id) {
   if (job.gid && aria) aria.remove(job.gid).catch(() => {}); // aria2 just took over
   jobs.delete(id);
   broadcast(true);
-  // yt-dlp's partials: <name>.part, .ytdl, fragment files.
-  if (job.status !== 'complete' && job.dir && job.name) {
-    const stem = job.name.replace(/\.[^.]+$/, '');
+  // yt-dlp's partials: <name>.part, .ytdl, fragment files. Only once it was
+  // started: until then the name is a guess, and other programs have .part files.
+  if (job.status !== 'complete' && job.stem) {
     setTimeout(() => {
       let partials = [];
       try {
         partials = fs.readdirSync(job.dir)
-          .filter((entry) => entry.startsWith(stem) && /\.(part|ytdl)$|\.part-Frag\d+/.test(entry))
+          .filter((entry) => entry.startsWith(`${job.stem}.`) && /\.(part|ytdl)$|\.part-Frag\d+/.test(entry))
           .map((entry) => path.join(job.dir, entry));
       } catch {
         /* folder gone */
@@ -1114,7 +1204,7 @@ function trackActivity(items) {
     entry.last = item.status === 'active' ? now : 0;
     activity.set(item.gid, entry);
   }
-  if (activity.size > 1000) activity.delete(activity.keys().next().value);
+  if (activity.size > 10000) activity.delete(activity.keys().next().value);
 }
 
 function timingFor(gid, size) {
@@ -1123,10 +1213,16 @@ function timingFor(gid, size) {
   return activeMs >= 1000 ? { activeMs, avgSpeed: Math.round(size / (activeMs / 1000)) } : { activeMs };
 }
 
+const SHOWN = 200; // rows in the window, of each kind
+const HISTORY_SHOWN = 100;
+const HISTORY_KEPT = 1000; // an agent may ask for an older one by its id
+const recorded = new Set(); // gids: aria2 lists a finished download until Dung quits
+
 function recordHistory(items) {
   let changed = false;
   for (const item of items) {
-    if (item.status !== 'complete' || !item.path) continue;
+    if (item.status !== 'complete' || !item.path || recorded.has(item.gid)) continue;
+    recorded.add(item.gid);
     const entry = history.find((one) => one.path === item.path);
     if (entry) {
       // The same file once more. Its new id leads here too.
@@ -1150,7 +1246,7 @@ function recordHistory(items) {
     changed = true;
   }
   if (changed) {
-    history = history.slice(0, 100);
+    history = history.slice(0, HISTORY_KEPT);
     writeJson(file('history.json'), history);
   }
 }
@@ -1385,6 +1481,7 @@ ipcMain.handle('update:apply', async () => {
 
   setDownload({ phase: 'applying' });
   writeLog(`[update] installing ${path.basename(installer)} and restarting`);
+  writeJson(file(UPDATING), Date.now()); // agents wait instead of starting the old Dung again
   launchDetached(plan);
   setTimeout(() => app.quit(), 300);
   return { ok: true };
@@ -1461,8 +1558,9 @@ async function updateSettings(patch) {
     }
   }
   // aria2 rejects anything but bytes or a K/M/G suffix; never store junk.
-  if ('globalLimit' in patch && !/^\d+[KMG]?$/i.test(String(patch.globalLimit || '0'))) {
-    throw new Error('Speed limit must look like 500K or 5M.');
+  if ('globalLimit' in patch) {
+    if (!/^\d{1,9}[KMG]?$/i.test(String(patch.globalLimit || '0'))) throw new Error('Speed limit must look like 500K or 5M.');
+    patch.globalLimit = limitFor(patch.globalLimit);
   }
   const previous = settings;
   settings = { ...settings, ...patch };
@@ -1580,7 +1678,7 @@ function busyWriter(target, exceptGid) {
   if (!target) return null;
   return (
     (lastPayload.items || []).find(
-      (item) => item.gid !== exceptGid && item.path === target && RUNNING_STATUSES.has(item.status)
+      (item) => item.gid !== exceptGid && samePath(item.path) === samePath(target) && RUNNING_STATUSES.has(item.status)
     ) || null
   );
 }
@@ -1613,8 +1711,9 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
 
   // `again`: the user asked for a second copy of a file they already have.
   // `agent`: an AI agent asked, so no questions: a taken name gets a new one.
-  // Both are ours, not aria2 options, so keep them out of what aria2 receives.
-  const { again = false, agent = false, ...options } = rawOptions || {};
+  // `inPlace`: a failed torrent once more, in the folder it already has.
+  // They are ours, not aria2 options, so keep them out of what aria2 receives.
+  const { again = false, agent = false, inPlace = false, ...options } = rawOptions || {};
   const result = { gids: [], jobs: [], skipped: [], duplicates: [], already: [], pages: [], conflicts: [] };
 
   const claim = (url) => {
@@ -1642,20 +1741,34 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       continue;
     }
     claim(url);
-    // A second copy never overwrites: it lands next to the first.
-    const secondCopy = have && !(agent && options.dir) ? uniqueName(path.dirname(have.path), have.name) : '';
-    runs.push({ url, kind, out: secondCopy || options.out, job: createProbeJob(url, options.dir) });
+    runs.push({ url, kind, copyOf: have ? have.name : '', job: createProbeJob(url, options.dir) });
   }
 
-  async function queue({ url, out, own, job }) {
-    const target = { dir: settings.dir, ...options };
-    if (out) target.out = out;
-    // For an agent Dung decides the name, not the server when aria2 asks it.
-    if (agent && (out || own)) {
-      const name = tidyName(out || own);
-      const taken = fs.existsSync(path.join(target.dir, name)) && !options.out;
-      target.out = taken ? uniqueName(target.dir, name) : name;
+  // Where a download goes. options.out is a retry: it carries on with its file.
+  function placeFor({ url, name, own, torrent, copyOf }) {
+    const dir = options.dir || settings.dir;
+    if (agent) {
+      // Dung decides the name, not the server when aria2 asks it: no hidden
+      // files, nothing overwritten. A torrent brings names of its own, so it
+      // gets a folder of its own.
+      if (torrent && inPlace) return { dir, ...asIs(true) };
+      if (torrent) {
+        const folder = path.join(dir, freeName(dir, tidyName(torrentLabel(url))));
+        madeFolders.add(folder);
+        return { dir: folder, ...asIs(true) };
+      }
+      return { dir, out: options.out || freeName(dir, tidyName(name || own)), ...asIs(false) };
     }
+    if (options.out) return { dir, out: options.out };
+    // A second copy never overwrites: it lands next to the first.
+    if (copyOf) return torrent ? { dir: path.join(dir, freeName(dir, copyOf)) } : { dir, out: freeName(dir, copyOf) };
+    // aria2 would take "a.zip.aria2" for its notes on a.zip.
+    if (/\.aria2$/i.test(name || own)) return { dir, out: tidyName(name || own) };
+    return name ? { dir, out: name } : { dir };
+  }
+
+  async function queue({ url, name, own, torrent, copyOf, job }) {
+    const target = { ...options, ...placeFor({ url, name, own, torrent, copyOf }) };
     // Public trackers (opt-in) for magnet links only: private-tracker torrents
     // come as .torrent files and must never be announced to public trackers.
     if (settings.publicTrackers && /^magnet:/i.test(url)) {
@@ -1669,7 +1782,7 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
     try {
       const gid = await requireEngine().add([url], target);
       result.gids.push(gid);
-      if (agent) forAgent.add(gid);
+      if (agent) markForAgent(gid);
       // Its "sniffing" row (slow servers only) stays until aria2 reports the
       // download, so the screen never blinks empty in between.
       if (job && jobs.has(job.id)) {
@@ -1686,8 +1799,8 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       const conflict = conflictFromError(err.message, url, target);
       if (!conflict) throw err;
       if (agent) {
-        const copy = await resolveConflict({ id: conflict.id, action: 'keep-both' });
-        forAgent.add(copy.gid);
+        const copy = await resolveConflict({ id: conflict.id, action: 'keep-both' }, { agent });
+        markForAgent(copy.gid);
         result.gids.push(copy.gid);
         return;
       }
@@ -1709,8 +1822,11 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
     }
   }
 
-  async function run({ url, kind, out, job }) {
-    if (kind === 'direct' && !/^https?:/i.test(url)) return queue({ url, out, own: /^magnet:/i.test(url) ? '' : nameFromUrl(url) });
+  async function run({ url, kind, copyOf, job }) {
+    if (kind === 'direct' && !/^https?:/i.test(url)) {
+      const own = lastSegment(url);
+      return queue({ url, own, torrent: /^magnet:/i.test(url) || /\.torrent$/i.test(own), copyOf });
+    }
 
     if (kind === 'x') {
       const post = await ask(job, () => resolveX(url, (line) => send('engine:log', line)));
@@ -1723,7 +1839,7 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
           continue;
         }
         claim(item.url);
-        await queue({ url: item.url, out: item.out, job: index ? null : job });
+        await queue({ url: item.url, name: item.out, job: index ? null : job });
       }
       return undefined;
     }
@@ -1732,7 +1848,7 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       const seen = await ask(job, () => peek(url));
       if (job.cancelled) return release(url);
       claim(url); // asking can outlast the first claim
-      if (!seen.page) return queue({ url, out: out || seen.name, own: seen.own, job });
+      if (!seen.page) return queue({ url, ...seen, copyOf, job });
 
       // A web page. Try the video helper only if it is already here: never
       // fetch it on a guess.
@@ -1785,7 +1901,7 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
 
 ipcMain.handle('download:resolve', (_event, answer) => resolveConflict(answer));
 
-async function resolveConflict({ id, action }) {
+async function resolveConflict({ id, action }, { agent = false } = {}) {
   const info = conflicts.get(id);
   if (!info) throw new Error('This download conflict is no longer pending');
   if (!aria || !aria.running) throw new Error('Download engine is not running');
@@ -1800,10 +1916,10 @@ async function resolveConflict({ id, action }) {
   if (!info.url) throw new Error('Cannot retry this download: its source URL is missing');
 
   if (action === 'keep-both') {
-    const out = uniqueName(info.dir, info.name);
-    const newGid = await aria.add([info.url], { dir: info.dir, out });
+    const place = besides(info);
+    const newGid = await aria.add([info.url], { ...place, ...(agent ? asIs(info.torrent) : {}) });
     if (info.gid) replace(info.gid, newGid);
-    return { ok: true, gid: newGid, name: out };
+    return { ok: true, gid: newGid, name: place.out || path.basename(place.dir) };
   }
 
   if (action === 'overwrite') {
@@ -1862,8 +1978,8 @@ async function retryDownload(gid, { agent = false } = {}) {
   }
   recentAdds.delete(sourceKey(failed.url));
   broadcast(true);
-  const sameFile = !failed.torrent && failed.path ? { dir: failed.dir, out: path.basename(failed.path) } : {};
-  const result = await addDownloads({ urls: [failed.url], options: { ...sameFile, again: true, agent } }, []);
+  const place = { dir: failed.dir || settings.dir, ...(!failed.torrent && !failed.extractor && failed.path ? { out: path.basename(failed.path) } : {}) };
+  const result = await addDownloads({ urls: [failed.url], options: { ...place, again: true, inPlace: Boolean(failed.torrent), agent } }, []);
   const next = [...result.gids, ...result.jobs][0];
   if (next) replace(gid, next);
   return result;
@@ -1881,12 +1997,14 @@ async function removeDownload(gid) {
   if (String(gid).startsWith('yt:')) return cancelJob(gid);
 
   requireEngine();
+  const cancelled = gone && gone.status !== 'complete';
+  const files = cancelled && gone.torrent ? await aria.files(gid) : [];
   await aria.remove(gid);
   await aria.clearResult(gid);
   verified.delete(gid);
   refreshNow();
   // Cancelling (not removing a finished one): trash the partial it left.
-  if (gone && gone.status !== 'complete') trashPartials(gone);
+  if (cancelled) trashPartials(gone, files);
   return true;
 }
 
@@ -1955,7 +2073,11 @@ app.whenReady().then(async () => {
   history = readJson(file('history.json'), []);
   // Windows, before 1.9.0: C:/a/b
   for (const entry of history) if (entry.path) entry.path = path.normalize(entry.path);
-  replaced = new Map(readJson(file('ids.json'), []));
+  settings.globalLimit = limitFor(settings.globalLimit); // "1G" could be saved before 1.9.0
+  const ids = readJson(file('ids.json'), {});
+  replaced = new Map(ids.next || []);
+  forAgent = new Set(ids.agent || []);
+  fs.rmSync(file(UPDATING), { force: true });
 
   console.log(`[app] ${app.getName()} · userData: ${app.getPath('userData')}`);
   writeLog(`[app] started, version ${app.getVersion()}`);
@@ -1998,6 +2120,10 @@ const agentServer = createAgentServer({
       await aria.refresh();
     },
     items: visibleItems,
+    find: (gid) => {
+      const item = (lastPayload.items || []).find((one) => one.gid === gid) || externalItems().find((one) => one.gid === gid);
+      return item && isVisible(item) ? dressed(item) : undefined;
+    },
     history: () => history.filter((entry) => !hiddenPaths.has(entry.path)),
     current: currentId,
     running: (link) => {

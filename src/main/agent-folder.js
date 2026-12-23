@@ -79,7 +79,7 @@ function resolveFolder(input, { home, downloads, platform = process.platform, sy
   if (text === '~' || /^~[\\/]/.test(text)) text = paths.join(home, text.slice(1));
   // On Windows "\x" is on an unknown drive, and "a:b" is a hidden stream of "a".
   const full = platform === 'win32' ? /^[a-z]:[\\/][^:]*$/i.test(text) : paths.isAbsolute(text);
-  if (!full || text.includes('\0')) throw new Error('Give the folder as a full path, or starting with ~/.');
+  if (!full || /[\u0000-\u001f\u007f]/.test(text)) throw new Error('Give the folder as a full path, or starting with ~/.');
 
   const folder = paths.resolve(text);
   const places = { home, downloads, platform, systemDrive };
@@ -91,7 +91,20 @@ function resolveFolder(input, { home, downloads, platform = process.platform, sy
   return folder;
 }
 
-/** A name that can't become a hidden file (".npmrc", ".envrc"). */
-const tidyName = (name) => String(name || '').replace(/^[.\s]+/, '') || 'download';
+/**
+ * A plain file name out of whatever a link or a server says: never a path, never
+ * a hidden file (".npmrc"), a Windows device ("NUL") or stream ("a:b"), nor one
+ * that looks like the downloader's own notes ("a.zip.aria2"), which would make
+ * it "carry on" with a file it never started.
+ */
+function tidyName(name) {
+  const whole = String(name || '').split(/[\\/]/).pop();
+  const ending = whole.length > 200 ? path.extname(whole).slice(0, 20) : '';
+  const last = `${whole.slice(0, 200 - ending.length)}${ending}`
+    .replace(/[\u0000-\u001f\u007f:*?"<>|]+/g, '')
+    .replace(/^[.\s]+/, '')
+    .replace(/(?:\.aria2|[.\s])+$/i, '');
+  return /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(last) ? `_${last}` : last || 'download';
+}
 
 module.exports = { resolveFolder, tidyName };

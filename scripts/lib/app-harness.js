@@ -7,10 +7,13 @@
  */
 
 const { _electron: electron } = require('playwright');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+
+const { bencode } = require('./swarm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const ELECTRON = require('electron'); // path to the binary when required from node
@@ -33,6 +36,16 @@ function finish() {
 const SLOW = Buffer.alloc(6 * 1024 * 1024, 7); // ~10s at 640 KB/s
 const SMALL = Buffer.alloc(40 * 1024, 3);
 
+// A folder "Photos" with one file in it. Nobody has it, so it never gets anywhere.
+const TORRENT = bencode({
+  info: {
+    name: 'Photos',
+    'piece length': 16384,
+    pieces: crypto.createHash('sha1').update(SMALL.subarray(0, 9000)).digest(),
+    files: [{ length: 9000, path: ['new.jpg'] }],
+  },
+});
+
 function startServer() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -49,6 +62,31 @@ function startServer() {
     if (route === 'small' || route === 'flaky') {
       res.writeHead(200, { 'Content-Length': SMALL.length });
       return res.end(SMALL);
+    }
+    if (route === 'torrent') {
+      res.writeHead(200, { 'Content-Type': 'application/x-bittorrent', 'Content-Length': TORRENT.length });
+      return res.end(TORRENT);
+    }
+    if (route === 'liar') {
+      // One answer for whoever checks the link, another for the downloader.
+      const checking = !/aria2/i.test(req.headers['user-agent'] || '');
+      const body = url.searchParams.has('torrent') ? TORRENT : SMALL;
+      const lie = url.searchParams.has('torrent')
+        ? { 'Content-Type': 'application/x-bittorrent' }
+        : { 'Content-Disposition': `attachment; filename="${url.searchParams.get('name')}"` };
+      res.writeHead(200, { 'Content-Length': body.length, 'Content-Type': 'application/octet-stream', ...(checking ? {} : lie) });
+      return res.end(req.method === 'HEAD' ? '' : body);
+    }
+    if (route === 'busy') {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Length': SMALL.length });
+        res.end(req.method === 'HEAD' ? '' : SMALL);
+      }, 250);
+      return undefined;
+    }
+    if (route === 'stuck') {
+      res.writeHead(200, { 'Content-Length': SMALL.length });
+      return req.method === 'HEAD' ? res.end() : res.flushHeaders();
     }
     if (route === 'page') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });

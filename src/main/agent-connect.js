@@ -131,7 +131,9 @@ function createConnector({ exe, script, home, env = process.env, platform = proc
   const variable = 'ELECTRON_RUN_AS_NODE=1';
   const claudeArgs = ['mcp', 'add', '--env', variable, '--transport', 'stdio', '--scope', 'user', NAME, '--', exe, script];
   const codexArgs = ['mcp', 'add', NAME, '--env', variable, '--', exe, script];
-  const shown = (tool, args) => [tool, ...args].map((part) => (/^[\w./:=\\-]+$/.test(part) ? part : `"${part}"`)).join(' ');
+  // PowerShell keeps a bare -- for itself.
+  const plain = (part) => /^[\w./:=\\-]+$/.test(part) && !(platform === 'win32' && part === '--');
+  const shown = (tool, args) => [tool, ...args].map((part) => (plain(part) ? part : `"${part}"`)).join(' ');
 
   const claudeJson = path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
   const codexHome = env.CODEX_HOME || path.join(home, '.codex');

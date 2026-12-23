@@ -20,6 +20,9 @@ const CHECK_MS = 1500;
 // Long enough to click the notification and land on the finish screen.
 const QUIT_AFTER_MS = Number(process.env.DUNG_QUIT_AFTER_MS) || 60000;
 const RUNNING = new Set(['probing', 'active', 'waiting']);
+// With no window and no icon nobody would notice Dung waiting for a dead link
+// for days. It goes on trying the next time it runs.
+const STUCK_MS = Number(process.env.DUNG_STUCK_AFTER_MS) || 30 * 60000;
 
 /**
  * @param {object} deps
@@ -37,6 +40,17 @@ function createBackground({ items, needsUser, agentWaiting, show, log }) {
   let doneAt = 0;
   let notice = null; // kept: a collected notification loses its click
   const watched = new Map(); // gid -> last seen item, for what ran while hidden
+
+  let movedAt = 0;
+  let sofar = '';
+
+  /** Unseen, and nothing has come in for a long time. */
+  function stuck() {
+    const now = items().filter((item) => RUNNING.has(item.status)).map((item) => `${item.gid} ${item.completedLength}`).join();
+    if (now !== sofar || agentWaiting()) movedAt = Date.now();
+    sofar = now;
+    return unseen && Date.now() - movedAt > STUCK_MS;
+  }
 
   const busy = () => agentWaiting() || items().some((item) => RUNNING.has(item.status));
 
@@ -62,7 +76,7 @@ function createBackground({ items, needsUser, agentWaiting, show, log }) {
 
   function check() {
     for (const item of items()) if (RUNNING.has(item.status) || watched.has(item.gid)) watched.set(item.gid, item);
-    if (busy()) {
+    if (busy() && !stuck()) {
       quietChecks = 0;
       doneAt = 0;
       return;

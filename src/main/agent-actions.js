@@ -59,6 +59,7 @@ function describe(item, id) {
  * @param {() => { home: string, downloads: string }} dung.places
  * @param {() => Promise<void>} dung.ready        the downloader is up
  * @param {() => object[]} dung.items             every download, as in the window
+ * @param {(id: string) => object | undefined} dung.find  one of them
  * @param {() => object[]} dung.history           finished files, newest first
  * @param {(id: string) => string} dung.current   the id a download goes by now
  * @param {(link: string, options: object) => Promise<object>} dung.add
@@ -76,7 +77,7 @@ function createActions(dung) {
   /** The download behind an id the agent holds, or null. */
   function look(id) {
     const now = dung.current(id);
-    const item = dung.items().find((one) => one.gid === now);
+    const item = dung.find(now);
     if (item) return describe(item, id);
     const file = dung.history().find((entry) => (entry.gids || []).some((gid) => gid === now || gid === id));
     return file ? describe({ ...file, status: 'complete', totalLength: file.size, missing: !fs.existsSync(file.path) }, id) : null;
@@ -243,7 +244,7 @@ function createActions(dung) {
       if (parsed === null) throw new Error('Give the limit per second, like "500K" or "5M", or "0" for none.');
       const previous = dung.limit();
       await dung.setLimit(parsed);
-      return { speed_limit: parsed, previous };
+      return { speed_limit: dung.limit(), previous };
     },
   };
 
