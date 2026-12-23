@@ -126,8 +126,10 @@ function run(binary, args, { onLine, timeoutMs = 60000 } = {}) {
   });
 }
 
-async function probe(binary, url) {
-  const args = ['-J', '--no-warnings', '--no-playlist', '--skip-download', '--socket-timeout', '15'];
+async function probe(binary, url, { ffmpeg = null } = {}) {
+  // Same format choice as the download, so what it reports (which parts, how
+  // big) is what will be fetched.
+  const args = ['-J', '--no-warnings', '--no-playlist', '--skip-download', '--socket-timeout', '15', ...formatArgs(ffmpeg)];
   args.push(url);
 
   // Real sites routinely take 25-30s to answer, so the hard ceiling is well
@@ -197,14 +199,47 @@ function formatArgs(ffmpeg) {
 }
 
 /**
+ * One progress for the whole video. Picture and sound are often two files, and
+ * yt-dlp counts 0-100% for each of them: shown as is, the bar would reach the
+ * end, fall back and race across again. Streams also re-estimate their size as
+ * they go. So: weigh the parts by size, and never go backwards.
+ *
+ * @param {number[]} expected  size of each part in bytes, 0 when unknown
+ */
+function wholeProgress(expected = []) {
+  const sizes = expected.length ? expected.slice() : [0];
+  let index = 0;
+  let finished = 0; // bytes of the parts already done
+  let last = 0;
+  let shown = 0;
+  return ({ percent, total, speed }) => {
+    if (last >= 99.9 && percent < last && index < sizes.length - 1) {
+      finished += sizes[index];
+      index += 1;
+    }
+    last = percent;
+    if (total) sizes[index] = total;
+    const current = sizes[index];
+    // An unknown part still to come is most likely the (small) sound.
+    const later = sizes.slice(index + 1).reduce((sum, size) => sum + (size || current * 0.1), 0);
+    const whole = finished + current + later;
+    shown = Math.max(shown, whole ? ((finished + (current * percent) / 100) / whole) * 100 : percent);
+    const allFetched = index === sizes.length - 1 && percent >= 99.9;
+    return { percent: shown, total: whole, speed: allFetched ? 0 : speed };
+  };
+}
+
+/**
  * Starts a download. Returns the child process so the caller can cancel it.
  *
  * @param {object} options
- * @param {(p: {percent: number, speed: number, eta: string, total: number}) => void} options.onProgress
+ * @param {number[]} options.parts  sizes of the files that make up the video
+ * @param {(p: {percent: number, speed: number, total: number}) => void} options.onProgress
  */
 const FILE_MARK = 'DUNG_FILE:';
 
-function startDownload(binary, { url, dir, out, ffmpeg = null, onProgress, onLog, onFile }) {
+function startDownload(binary, { url, dir, out, ffmpeg = null, parts = [], onProgress, onLog, onFile }) {
+  const overall = wholeProgress(parts);
   if (onLog) onLog(ffmpeg ? `[yt-dlp] merging best video+audio with ${ffmpeg}` : '[yt-dlp] no ffmpeg: using the best single file');
   const args = [
     '--no-playlist',
@@ -238,7 +273,7 @@ function startDownload(binary, { url, dir, out, ffmpeg = null, onProgress, onLog
         const percent = Number(match[1]);
         const total = unitToBytes(match[2], match[3]);
         const speed = match[4] ? unitToBytes(match[4], match[5]) : 0;
-        onProgress({ percent, total, speed, eta: match[6] || '' });
+        onProgress(overall({ percent, total, speed }));
         continue;
       }
 
@@ -265,5 +300,6 @@ module.exports = {
   binaryName,
   probe,
   startDownload,
+  wholeProgress,
   safeName,
 };

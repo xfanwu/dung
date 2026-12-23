@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('api', {
   resolveConflict: (id, action) => ipcRenderer.invoke('download:resolve', { id, action }),
   onConflict: subscribe('download:conflict'),
   pause: (gid) => ipcRenderer.invoke('download:pause', gid),
+  retry: (gid) => ipcRenderer.invoke('download:retry', gid),
   resume: (gid) => ipcRenderer.invoke('download:resume', gid),
   remove: (gid) => ipcRenderer.invoke('download:remove', gid),
   clearFinished: () => ipcRenderer.invoke('history:clear'),

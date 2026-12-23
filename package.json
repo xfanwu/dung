@@ -12,7 +12,9 @@
     "dist": "node scripts/vendor-aria2.js && electron-builder --mac",
     "test:routing": "node scripts/routing-test.js",
     "test:ui": "node scripts/ui-e2e.js",
-    "test:app": "node scripts/app-e2e.js"
+    "test:motion": "node scripts/motion-e2e.js",
+    "test:app": "node scripts/app-e2e.js",
+    "test:edge": "node scripts/app-edge-e2e.js"
   },
   "devDependencies": {
     "electron": "^33.0.0",

@@ -24,6 +24,16 @@ const { peek } = require('./peek');
 const pkg = require('../../package.json');
 app.setName(pkg.productName || pkg.name);
 
+// One Dung per profile. A second copy would resume the same unfinished
+// downloads and write into the same files, so show the open window instead.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
 const DEFAULTS = {
   dir: '',
   connections: 4,
@@ -184,6 +194,11 @@ function createWindow() {
   win.webContents.on('console-message', (_event, level, message) => {
     writeLog(`[renderer:${level}] ${message}`);
   });
+
+  // The window only ever shows Dung: a file or link dropped in the wrong spot
+  // must not replace the app with that page.
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   win.webContents.on('render-process-gone', (_event, details) => {
     writeLog(`[renderer] gone: ${JSON.stringify(details)}`);
@@ -483,6 +498,7 @@ async function runSmokeDownload() {
 const jobs = new Map();
 const conflicts = new Map();
 const hiddenResults = new Set();
+const continues = new Map(); // aria2 gid -> the "sniffing" row it took over from
 let jobSeq = 0;
 let conflictSeq = 0;
 let lastPayload = { items: [], global: { downloadSpeed: 0, numActive: 0, numWaiting: 0, numStopped: 0 } };
@@ -596,8 +612,8 @@ function externalItems() {
     errorMessage: job.error || '',
     dir: job.dir,
     path: job.path || '',
+    url: job.url,
     name: job.name,
-    eta: job.eta || '',
     extractor: 'yt-dlp',
     slow: Boolean(job.slow),
   }));
@@ -715,7 +731,7 @@ function broadcast(force = false) {
       ...externalItems(),
     ]
       .filter((item) => !hiddenPaths.has(item.path))
-      .map(withPresence),
+      .map((item) => withPresence(continues.has(item.gid) ? { ...item, from: continues.get(item.gid) } : item)),
     global: lastPayload.global,
     history: history
       .filter((entry) => !hiddenPaths.has(entry.path))
@@ -779,7 +795,6 @@ function createProbeJob(url) {
     slow: false,
     percent: 0,
     speed: 0,
-    eta: '',
     total: 0,
     path: '',
     error: '',
@@ -824,7 +839,7 @@ async function runExtractorJob(job) {
 
   let info;
   try {
-    info = await probe(binary, job.url);
+    info = await probe(binary, job.url, { ffmpeg: ffmpegPath() });
   } finally {
     clearTimeout(slowTimer);
   }
@@ -859,6 +874,7 @@ async function runExtractorJob(job) {
   const recent = [];
   const child = startDownload(binary, {
     url: job.url,
+    parts: (info.requested_formats || []).map((part) => Number(part.filesize || part.filesize_approx) || 0),
     dir: job.dir,
     out: template,
     ffmpeg: ffmpegPath(),
@@ -873,7 +889,6 @@ async function runExtractorJob(job) {
     onProgress: (progress) => {
       job.percent = progress.percent;
       job.speed = progress.speed;
-      job.eta = progress.eta;
       if (progress.total) job.total = progress.total;
       broadcast();
     },
@@ -1377,6 +1392,11 @@ ipcMain.handle('settings:update', async (_event, patch) => {
 
   if (patch.publicTrackers) publicTrackerList().catch(() => {});
 
+  if (aria) {
+    aria.defaultSplit = settings.split;
+    aria.defaultConnections = settings.connections;
+  }
+
   if (aria && aria.running) {
     const options = {};
     if ('connections' in patch) options['max-connection-per-server'] = String(settings.connections);
@@ -1497,131 +1517,55 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
   if (!aria || !aria.running) throw new Error('Dung is still waking up. Try again in a moment.');
 
   const urls = pasted.map(directLink);
+  if (urls.some((url) => /^thunder:/i.test(url))) {
+    throw new Error('That Thunder link can’t be read. Copy the normal https:// link instead.');
+  }
+
+  // Files on their way to the Trash go now: otherwise Dung would say "you
+  // already have it" about a file the user just threw away.
+  for (const token of [...pendingTrash.keys()]) await commitTrash(token);
 
   // `again`: the user asked for a second copy of a file they already have.
   // It is ours, not an aria2 option, so keep it out of what aria2 receives.
   const { again = false, ...options } = rawOptions || {};
+  const result = { gids: [], jobs: [], skipped: [], duplicates: [], already: [], pages: [], conflicts: [] };
 
-  const entries = [];
-  const jobIds = [];
-  const skipped = [];
-  const duplicates = [];
-  const already = [];
-  const pages = [];
+  const claim = (url) => {
+    recentAdds.set(sourceKey(url), Date.now());
+    claimed.push(sourceKey(url));
+  };
+  const release = (url) => recentAdds.delete(sourceKey(url));
 
-  // Ask about all links at once, so one slow server doesn't hold up the rest.
-  const peeks = new Map();
+  // Decide about duplicates first, in one go: from here on every link runs by
+  // itself, so a slow server never holds up the others.
+  const runs = [];
   for (const url of new Set(urls)) {
-    if (!/^https?:/i.test(url) || !['direct', 'check'].includes(classify(url))) continue;
-    if (!isBusyUrl(url) && (again || !alreadyHave(url))) peeks.set(url, peek(url));
-  }
-
-  for (const url of [...new Set(urls)]) {
     if (isBusyUrl(url)) {
-      duplicates.push(url);
+      result.duplicates.push(url);
       continue;
     }
     const have = alreadyHave(url);
     if (have && !again) {
-      already.push(have);
+      result.already.push(have);
       continue;
     }
-    recentAdds.set(sourceKey(url), Date.now());
-    claimed.push(sourceKey(url));
-
     const kind = classify(url);
-
     if (kind === 'youtube') {
-      recentAdds.delete(sourceKey(url)); // declined, not downloading
-      skipped.push(url);
+      result.skipped.push(url); // declined, not downloading
       continue;
     }
-
+    claim(url);
     // A second copy never overwrites: it lands next to the first.
-    const secondCopy = have && again ? uniqueName(path.dirname(have.path), have.name) : '';
-
-    if (kind === 'direct' && !/^https?:/i.test(url)) {
-      entries.push({ url, out: secondCopy || options.out });
-      continue;
-    }
-
-    if (kind === 'x') {
-      const resolved = await resolveX(url, (line) => send('engine:log', line));
-      for (const item of resolved.items) entries.push({ url: item.url, out: item.out });
-      continue;
-    }
-
-    const job = createProbeJob(url);
-
-    if (kind === 'direct' || kind === 'check') {
-      // Most servers answer at once; a row only appears for the slow ones, so
-      // a normal download doesn't flash "sniffing" first.
-      const rowTimer = setTimeout(() => showJob(job), 500);
-      checking.add(sourceKey(url));
-      const seen = await (peeks.get(url) || peek(url));
-      checking.delete(sourceKey(url));
-      clearTimeout(rowTimer);
-      if (job.cancelled) {
-        recentAdds.delete(sourceKey(url));
-        continue;
-      }
-      if (!seen.page) {
-        entries.push({ url, out: secondCopy || options.out || seen.name, job });
-        continue;
-      }
-      // A web page. Try the video helper only if it is already here: never
-      // fetch it on a guess.
-      send('engine:log', `[route] ${url} is a web page`);
-      if (!findYtDlp(settings.ytdlpPath, file('bin'))) {
-        jobs.delete(job.id);
-        broadcast(true);
-        recentAdds.delete(sourceKey(url));
-        pages.push({ url, tryVideo: true });
-        continue;
-      }
-    }
-
-    showJob(job); // right away: probing can take a while
-    try {
-      await runExtractorJob(job);
-      jobIds.push(job.id);
-    } catch (err) {
-      const noVideo =
-        kind !== 'extractor' && /unsupported url|no suitable extractor|GENERIC_EXTRACTOR/i.test(err.message);
-
-      if (noVideo) {
-        // Saving the page's HTML is never what was meant.
-        jobs.delete(job.id);
-        broadcast(true);
-        recentAdds.delete(sourceKey(url));
-        pages.push({ url, tryVideo: false });
-      } else {
-        job.status = 'error';
-        job.error = err.message;
-        broadcast(true);
-      }
-    }
+    const secondCopy = have ? uniqueName(path.dirname(have.path), have.name) : '';
+    runs.push({ url, kind, out: secondCopy || options.out, job: createProbeJob(url) });
   }
 
-  const gids = [];
-  const pendingConflicts = [];
-  for (const entry of entries) {
-    // Resolved media URLs (e.g. from an X post) can repeat too.
-    if (entry.url !== urls.find((u) => u === entry.url) && isBusyUrl(entry.url)) {
-      duplicates.push(entry.url);
-      continue;
-    }
-    if (entry.job && entry.job.cancelled) {
-      recentAdds.delete(sourceKey(entry.url));
-      continue;
-    }
-    recentAdds.set(sourceKey(entry.url), Date.now());
-    claimed.push(sourceKey(entry.url));
+  async function queue({ url, out, job }) {
     const target = { dir: settings.dir, ...options };
-    if (entry.out) target.out = entry.out;
+    if (out) target.out = out;
     // Public trackers (opt-in) for magnet links only: private-tracker torrents
     // come as .torrent files and must never be announced to public trackers.
-    if (settings.publicTrackers && /^magnet:/i.test(entry.url)) {
+    if (settings.publicTrackers && /^magnet:/i.test(url)) {
       const trackers = await publicTrackerList();
       if (trackers.length) {
         target['bt-tracker'] = trackers.join(',');
@@ -1630,27 +1574,112 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
     }
 
     try {
-      const gid = await aria.add([entry.url], target);
-      gids.push(gid);
+      const gid = await requireEngine().add([url], target);
+      result.gids.push(gid);
       // Its "sniffing" row (slow servers only) stays until aria2 reports the
       // download, so the screen never blinks empty in between.
-      if (entry.job && jobs.has(entry.job.id)) {
-        entry.job.gid = gid;
-        setTimeout(() => jobs.delete(entry.job.id), 5000);
+      if (job && jobs.has(job.id)) {
+        job.gid = gid;
+        continues.set(gid, job.id);
+        setTimeout(() => {
+          if (jobs.delete(job.id)) broadcast(true);
+        }, 5000);
       }
+      refreshNow();
     } catch (err) {
-      if (entry.job) jobs.delete(entry.job.id);
-      const conflict = conflictFromError(err.message, entry.url, target);
+      if (job) jobs.delete(job.id);
+      const conflict = conflictFromError(err.message, url, target);
       if (!conflict) throw err;
-      pendingConflicts.push(conflict);
+      result.conflicts.push(conflict);
     }
   }
+
+  // Most servers answer at once; a row only appears for the slow ones, so a
+  // normal download doesn't flash "sniffing" first.
+  async function ask(job, question) {
+    const key = sourceKey(job.url);
+    const rowTimer = setTimeout(() => showJob(job), 500);
+    checking.add(key);
+    try {
+      return await question();
+    } finally {
+      checking.delete(key);
+      clearTimeout(rowTimer);
+    }
+  }
+
+  async function run({ url, kind, out, job }) {
+    if (kind === 'direct' && !/^https?:/i.test(url)) return queue({ url, out });
+
+    if (kind === 'x') {
+      const post = await ask(job, () => resolveX(url, (line) => send('engine:log', line)));
+      if (job.cancelled) return release(url);
+      for (const [index, item] of post.items.entries()) {
+        // The same video can be in several posts.
+        if (isBusyUrl(item.url)) {
+          result.duplicates.push(item.url);
+          if (!index && jobs.delete(job.id)) broadcast(true);
+          continue;
+        }
+        claim(item.url);
+        await queue({ url: item.url, out: item.out, job: index ? null : job });
+      }
+      return undefined;
+    }
+
+    if (kind === 'direct' || kind === 'check') {
+      const seen = await ask(job, () => peek(url));
+      if (job.cancelled) return release(url);
+      claim(url); // asking can outlast the first claim
+      if (!seen.page) return queue({ url, out: out || seen.name, job });
+
+      // A web page. Try the video helper only if it is already here: never
+      // fetch it on a guess.
+      send('engine:log', `[route] ${url} is a web page`);
+      if (!findYtDlp(settings.ytdlpPath, file('bin'))) {
+        jobs.delete(job.id);
+        broadcast(true);
+        release(url);
+        result.pages.push({ url, tryVideo: true });
+        return undefined;
+      }
+    }
+
+    showJob(job); // right away: probing can take a while
+    try {
+      await runExtractorJob(job);
+      result.jobs.push(job.id);
+    } catch (err) {
+      const noVideo = kind !== 'extractor' && /unsupported url|no suitable extractor|GENERIC_EXTRACTOR/i.test(err.message);
+      if (!noVideo) throw err;
+      // Saving the page's HTML is never what was meant.
+      jobs.delete(job.id);
+      broadcast(true);
+      release(url);
+      result.pages.push({ url, tryVideo: false });
+    }
+    return undefined;
+  }
+
+  // One link's trouble is its own: it gets a row that says why. Only a lone
+  // link aria2 refuses outright is reported as an error, and goes back into
+  // the paste box.
+  await Promise.all(runs.map((link) => run(link).catch((err) => {
+    release(link.url);
+    const { job } = link;
+    if (job.cancelled) return;
+    if (runs.length === 1 && ['direct', 'check'].includes(link.kind) && !jobs.has(job.id)) throw err;
+    job.status = 'error';
+    job.error = err.message;
+    showJob(job);
+    broadcast(true);
+    result.jobs.push(job.id);
+  })));
 
   for (const [url, at] of recentAdds) {
     if (Date.now() - at > RECENT_MS) recentAdds.delete(url);
   }
-
-  return { gids, jobs: jobIds, skipped, duplicates, already, pages, conflicts: pendingConflicts };
+  return result;
 }
 
 ipcMain.handle('download:resolve', async (_event, { id, action }) => {
@@ -1698,9 +1727,37 @@ function requireEngine() {
   return aria;
 }
 
-ipcMain.handle('download:pause', (_event, gid) => requireEngine().pause(gid));
+// Show the result of a click now, not at the next poll.
+function refreshNow() {
+  if (aria) aria.refresh().catch(() => {});
+}
 
-ipcMain.handle('download:resume', (_event, gid) => requireEngine().resume(gid));
+ipcMain.handle('download:pause', async (_event, gid) => {
+  await requireEngine().pause(gid);
+  refreshNow();
+});
+
+ipcMain.handle('download:resume', async (_event, gid) => {
+  await requireEngine().resume(gid);
+  refreshNow();
+});
+
+// A failed download, once more: same link, same file name, so aria2 carries on
+// from the part it already has.
+ipcMain.handle('download:retry', async (_event, gid) => {
+  if (hiddenResults.has(gid)) return null; // a double click: already on it
+  const failed = jobs.get(gid) || (lastPayload.items || []).find((item) => item.gid === gid);
+  if (!failed || !failed.url) throw new Error('Dung no longer has this link. Paste it again.');
+  const engine = requireEngine();
+  if (!jobs.delete(gid)) {
+    hiddenResults.add(gid);
+    await engine.clearResult(gid);
+  }
+  recentAdds.delete(sourceKey(failed.url));
+  broadcast(true);
+  const sameFile = !failed.torrent && failed.path ? { dir: failed.dir, out: path.basename(failed.path) } : {};
+  return addDownloads({ urls: [failed.url], options: { ...sameFile, again: true } }, []);
+});
 
 ipcMain.handle('download:remove', async (_event, gid) => {
   // A cancelled link is free to be pasted again right away.
@@ -1715,6 +1772,7 @@ ipcMain.handle('download:remove', async (_event, gid) => {
   await aria.remove(gid);
   await aria.clearResult(gid);
   verified.delete(gid);
+  refreshNow();
   // Cancelling (not removing a finished one): trash the partial it left.
   if (gone && gone.status !== 'complete') trashPartials(gone);
   return true;
@@ -1735,8 +1793,12 @@ ipcMain.handle('history:clear', async () => {
       /* already gone */
     }
   }
+  for (const job of [...jobs.values()]) {
+    if (['complete', 'error'].includes(job.status)) jobs.delete(job.id);
+  }
   history = [];
   writeJson(file('history.json'), history);
+  refreshNow();
   return true;
 });
 
@@ -1809,6 +1871,9 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async (event) => {
+  // yt-dlp is its own process: left alone it would go on downloading, unseen.
+  for (const job of jobs.values()) if (job.child) job.child.kill('SIGTERM');
+
   // A "Move to Trash" still in its Undo window is done before quitting.
   if (pendingTrash.size) {
     event.preventDefault();

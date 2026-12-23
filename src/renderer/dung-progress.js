@@ -2,9 +2,13 @@
  *
  *  <dung-progress value="42"></dung-progress>
  *
- *  Attributes   value="0–100" · scale="4" (screen px per art pixel) · indeterminate · no-label
+ *  Attributes   value="0–100" · scale="4" (screen px per art pixel) · no-label
+ *               indeterminate — no number to show: the beetle rolls on the spot while the
+ *               ground slides by, so waiting never looks like progress or a finish
  *  Property     el.value = 60
  *  Method       el.jump(v)  — set the value instantly, no rolling (new download, back to idle)
+ *  Leaps        finishing from far away (a tiny file, an unknown size) sweeps the trail and
+ *               fades the beetle to the end; after the page was hidden it is simply there
  *  Event        "complete" fires when the beetle reaches 100 and climbs the ball
  *  Theme        override any --dp-* custom property on the element (see :host below)
  */
@@ -82,6 +86,11 @@
     }
   }
 
+  // How far the ground slides per second while indeterminate, in art pixels.
+  var PACE = 16;
+  // Finishing with more than this left to go is a leap, not a roll.
+  var LEAP = .35, LEAP_OUT = .14, LEAP_IN = .2;
+
   function geom(W, p) {
     var r = R_MIN + Math.round((R_MAX - R_MIN) * p);
     var x0 = 22, x1 = Math.max(x0, W - 2 - R_MAX);
@@ -89,18 +98,23 @@
     return { r: r, bx: bx, by: G - r, span: x1 - x0 };
   }
 
-  // s: { p, angle, done, t, moving, dust[], label }   C: colours   put(x, y, colour)
-  function render(put, W, s, C) {
+  // s: { p, angle, done, t, moving, dust[], label, ground, sweep }   C: colours
+  // put(x, y, colour) · fade() is called once the track is drawn, before the beetle
+  function render(put, W, s, C, fade) {
     var g = geom(W, s.p), r = g.r, bx = g.bx, by = g.by, i, x, y;
 
     // track + filled trail
     for (x = 1; x <= W - 2; x++) {
       var end = (x === 1 || x === W - 2);
-      var done = x < bx - Math.round((1 - s.p) * 21) || s.p >= 1;
+      var done = x < bx - Math.round((1 - s.p) * 21) || s.p >= 1 || x < (s.sweep || 0) * W;
+      // pebbles drifting past while there is no number to show
+      if (s.ground && !done && !end && (x + Math.floor(s.ground)) % 14 < 2) { put(x, G, C.track2); put(x, G + 1, C.track2); put(x, G + 2, C.track2); continue; }
       if (!end) put(x, G, done ? C.fill : C.track);
       put(x, G + 1, done ? (x % 4 === 2 ? C.fill2 : C.fill) : C.track);
       if (!end) put(x, G + 2, done ? C.fill2 : C.track2);
     }
+
+    if (fade) fade();
 
     // dust
     for (i = 0; i < s.dust.length; i++) {
@@ -165,7 +179,8 @@
         }
       }
     } else {
-      var u = frac(bx / 7), bob = s.moving && frac(bx / 3.5) > .5 ? 1 : 0;
+      var walked = bx + (s.ground || 0);
+      var u = frac(walked / 7), bob = s.moving && frac(walked / 3.5) > .5 ? 1 : 0;
       py += bob;
       var foot = function (ph, amp) {          // planted, then lifted and swung
         ph = frac(ph);
@@ -233,8 +248,9 @@
     root.innerHTML = '<style>' + CSS + '</style><canvas aria-hidden="true"></canvas>';
     el._cv = root.querySelector('canvas');
     el._ctx = el._cv.getContext('2d');
-    el._s = { p: 0, angle: 0, done: 0, t: 0, moving: false, dust: [], label: '' };
-    el._target = 0; el._W = 0; el._acc = 0; el._hold = 0; el._fired = false; el._C = null; el._tick = 0;
+    el._s = { p: 0, angle: 0, done: 0, t: 0, moving: false, dust: [], label: '', ground: 0, sweep: 0 };
+    el._leap = 0;        // seconds into a leap to the finish, 0 = none
+    el._target = 0; el._W = 0; el._acc = 0; el._fired = false; el._C = null; el._tick = 0;
     el._frame = el._frame.bind(el);
     return el;
   }
@@ -258,9 +274,12 @@
     this._mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     this._ro = new ResizeObserver(function () { self._size(); });
     this._ro.observe(this);
-    this._sync(); this._size();
-    this._s.p = this._mq.matches ? this._target : 0;
+    this._sync();
+    // Only a brand-new bar starts at 0. One that is merely moved in the page is
+    // disconnected and connected again, and must stay where it was.
+    if (!this._placed) { this._placed = true; this._s.p = this._mq.matches ? this._target : 0; }
     this._last = performance.now();
+    this._size();
     this._raf = requestAnimationFrame(this._frame);
   };
 
@@ -283,8 +302,10 @@
     s.p = this._target;
     s.done = s.p >= .999 ? 1 : 0;
     s.dust = [];
-    this._hold = 0;
+    s.sweep = 0;
+    this._leap = 0;
     this._fired = s.p >= .999;
+    this._draw();
   };
 
   P._sync = function () {
@@ -294,6 +315,7 @@
   };
 
   P._size = function () {
+    if (!this.clientWidth) return;       // not shown right now: keep the canvas as it is
     var scale = Math.max(1, Math.round(parseFloat(this.getAttribute('scale')) || 4));
     var W = Math.max(48, Math.floor(this.clientWidth / scale));
     if (W === this._W && scale === this._scale) return;
@@ -301,6 +323,7 @@
     this._cv.width = W; this._cv.height = H;
     this._cv.style.width = W * scale + 'px';
     this._cv.style.height = H * scale + 'px';
+    this._draw();                        // resizing a canvas clears it: never paint it empty
   };
 
   P._colours = function () {
@@ -311,21 +334,31 @@
 
   P._frame = function (now) {
     this._raf = requestAnimationFrame(this._frame);
-    var s = this._s, dt = Math.min(.05, (now - this._last) / 1000), still = this._mq.matches;
+    var s = this._s, gap = (now - this._last) / 1000, dt = Math.max(0, Math.min(.05, gap)), still = this._mq.matches;
     this._last = now; s.t += dt;
     if (!this._W) return;
-    if (!this._C || this._tick++ % 30 === 0) this._colours();
+    if (this._tick++ % 30 === 0) this._colours();
 
     var before = geom(this._W, s.p).bx, loop = this.hasAttribute('indeterminate');
-    if (loop) {
-      if (s.p < 1) s.p = Math.min(1, s.p + dt / 4.5);
-      else if ((this._hold += dt) > 1.6) { s.p = 0; s.done = 0; this._hold = 0; }
+    // Frames stop while the window is covered or minimised. Coming back, be where
+    // the download is now instead of replaying everything that was missed.
+    if (gap > 1 && !loop && s.p !== this._target) { this.jump(); before = geom(this._W, s.p).bx; }
+
+    var target = loop ? 0 : this._target, delta = target - s.p, mag = Math.abs(delta);
+    if (!still && !this._leap && target >= .999 && mag > LEAP) { this._leap = dt || .001; s.dust = []; }
+    if (this._leap) {
+      this._leap += dt;
+      s.sweep = Math.max(s.p, Math.min(1, this._leap / (LEAP_OUT + LEAP_IN)));
+      if (target < .999) { this._leap = 0; s.sweep = 0; }
+      else if (this._leap >= LEAP_OUT) { s.p = 1; before = geom(this._W, 1).bx; }
+      if (this._leap >= LEAP_OUT + LEAP_IN) { this._leap = 0; s.sweep = 0; }
     } else {
-      var delta = this._target - s.p, mag = Math.abs(delta);
       s.p += still ? delta : Math.sign(delta) * Math.min(mag, (.12 + mag * 2.2) * dt);
     }
     var g = geom(this._W, s.p), moved = g.bx - before;
-    s.moving = Math.abs(loop ? 1 - s.p : this._target - s.p) > .0005;
+    if (loop && !still) { s.ground = (s.ground + PACE * dt) % 4200; moved += PACE * dt; }
+    else if (s.ground) s.ground = 0;
+    s.moving = !still && (loop || Math.abs(this._target - s.p) > .0005);
     s.angle += moved / g.r;
 
     var top = s.p >= .999;
@@ -346,14 +379,22 @@
       if (d.life <= 0 || d.y > G - 1) s.dust.splice(i, 1);
     }
 
-    s.label = loop || this.hasAttribute('no-label') ? '' : Math.round(s.p * 100) + '%';
+    this._draw();
+  };
 
-    var ctx = this._ctx, W = this._W;
+  P._draw = function () {
+    var s = this._s, ctx = this._ctx, W = this._W;
+    if (!W || !this.isConnected) return;
+    if (!this._C) this._colours();
+    s.label = this.hasAttribute('indeterminate') || this.hasAttribute('no-label') ? '' : Math.round(s.p * 100) + '%';
+    var alpha = !this._leap ? 1 : this._leap < LEAP_OUT ? 1 - this._leap / LEAP_OUT : (this._leap - LEAP_OUT) / LEAP_IN;
+    ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, W, H);
     render(function (x, y, c) {
       if (x < 0 || y < 0 || x >= W || y >= H) return;
       ctx.fillStyle = c; ctx.fillRect(x, y, 1, 1);
-    }, W, s, this._C);
+    }, W, s, this._C, function () { ctx.globalAlpha = Math.max(0, Math.min(1, alpha)); });
+    ctx.globalAlpha = 1;
   };
 
   if (!customElements.get('dung-progress')) customElements.define('dung-progress', DungProgress);

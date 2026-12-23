@@ -128,6 +128,9 @@ function normalize(raw, meta = {}) {
     url: uri,
     name,
     torrent: Boolean(bt),
+    // A magnet's info, or a .torrent file, turns into the real download under a
+    // new id. Say which one it continues, so it isn't shown as a second one.
+    from: raw.following || '',
   };
 }
 
@@ -144,6 +147,7 @@ class Aria2 extends EventEmitter {
     this.defaultSplit = 4;
     this.defaultConnections = 4;
     this.meta = new Map();
+    this.magnets = new Map(); // info hash -> the magnet link as it was pasted
   }
 
   get running() {
@@ -328,12 +332,18 @@ class Aria2 extends EventEmitter {
       this.emit('update', {
         // A finished magnet metadata step hands over to a new download
         // (followedBy); showing it would look like a second, empty file.
-        items: [...active, ...waiting, ...stopped].filter((raw) => !(raw.followedBy && raw.followedBy.length && raw.status === 'complete')).map((raw) =>
-          normalize(raw, this.meta.get(raw.gid) || {
-            split: this.defaultSplit,
-            maxConnectionPerServer: this.defaultConnections,
-          })
-        ),
+        // Nor is a cancelled one still worth a row while aria2 lets go of it.
+        items: [...active, ...waiting, ...stopped]
+          .filter((raw) => !(raw.followedBy && raw.followedBy.length && raw.status === 'complete') && raw.status !== 'removed')
+          .map((raw) => {
+            const item = normalize(raw, this.meta.get(raw.gid) || {
+              split: this.defaultSplit,
+              maxConnectionPerServer: this.defaultConnections,
+            });
+            // aria2 only keeps the hash; the pasted link also has the trackers.
+            if (item.torrent) item.url = this.magnets.get(String(raw.infoHash).toLowerCase()) || item.url;
+            return item;
+          }),
         global: {
           downloadSpeed: num(global.downloadSpeed),
           numActive: num(global.numActive),
@@ -349,8 +359,16 @@ class Aria2 extends EventEmitter {
     }
   }
 
+  // Ask again now instead of at the next poll, so a click shows at once.
+  async refresh() {
+    while (this.polling) await delay(20);
+    await this.tick();
+  }
+
   async add(urls, options = {}) {
     const gid = await this.rpc('aria2.addUri', [urls, options]);
+    const magnet = /^magnet:\?.*?xt=urn:btih:([a-f0-9]{40})/i.exec(urls[0]);
+    if (magnet) this.magnets.set(magnet[1].toLowerCase(), urls[0]);
 
     // aria2 does not report per-download split/connection settings through
     // tellStatus, so remember what this download was actually created with.

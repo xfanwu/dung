@@ -275,6 +275,58 @@ const check = (name, ok, extra='') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n
   check('one click on the chip downloads it', (await ev(() => JSON.stringify(window.__calls.filter((c) => c[0] === 'add').at(-1)))) === '["add",["https://e.com/files/report.pdf"]]' && (await ev(() => window.__calls.filter((c) => c[0] === 'add').length)) === addsBefore + 1);
   check('...and the chip goes away', await ev(() => document.querySelector('#clip-chip').hidden));
 
+  // 23. One Escape closes one thing
+  await ev(() => { if (!document.querySelector('.app').classList.contains('door-open')) document.querySelector('#door-handle').click(); });
+  await ev(() => document.querySelector('#settings-btn').click());
+  check('the page behind a dialog cannot be tabbed into', await ev(() => document.querySelector('.app').inert));
+  await p.keyboard.press('Escape');
+  check('Escape closes Settings but leaves History open', (await ev(() => document.querySelector('#settings-modal').hidden)) && (await doorOpen()));
+  check('...and the page is usable again', !(await ev(() => document.querySelector('.app').inert)));
+
+  // 24. A click on a History button survives the updates that arrive meanwhile
+  await update([item('H', 'active', 10)], 500);
+  await p.waitForTimeout(600);
+  const cancel = await (await p.$('#list [data-action="remove"][data-gid="H"]')).boundingBox();
+  await p.mouse.move(cancel.x + cancel.width / 2, cancel.y + cancel.height / 2);
+  await p.mouse.down();
+  await update([item('H', 'active', 11, 100, { connections: 3 })], 500);
+  await p.mouse.up();
+  await p.waitForTimeout(30);
+  check('a click that spans an update still counts', (await ev(() => JSON.stringify(window.__calls.at(-1)))) === '["remove","H"]');
+  check('...and the row shows the new numbers', await ev(() => /11 B of 100 B/.test(document.querySelector('#list').textContent) && /threads 3/.test(document.querySelector('#list').textContent)));
+  await update([item('H', 'complete', 100)], 500);
+  check('...and the finished row has the finished buttons', (await ev(() => [...document.querySelectorAll('#list .item[data-key="H"] button')].map((b) => b.dataset.action).join())) === 'open,reveal,trash,remove', await ev(() => [...document.querySelectorAll('#list .item[data-key="H"] button')].map((b) => b.dataset.action).join()));
+  await p.keyboard.press('Escape');
+
+  // 25. Failures say why, and can be tried again
+  await ev(() => { window.api.retry = (g) => { window.__calls.push(['retry', g]); return Promise.resolve({ gids: [], jobs: [], pages: [{ url: 'https://e.com/x', tryVideo: false }] }); }; });
+  await update([item('X', 'active', 10)], 9000);
+  await update([item('X', 'error', 10, 100, { url: 'https://e.com/x', errorCode: 3, errorMessage: 'Resource not found' })], 9000);
+  check('a 404 says the link may have expired', /not found — the link may have expired/.test(await ev(() => document.querySelector('#current-meta').textContent)));
+  await ev(() => document.querySelector('#stage-actions [data-action="retry"]').click());
+  await p.waitForTimeout(50);
+  check('Try again retries it', (await ev(() => JSON.stringify(window.__calls.at(-1)))) === '["retry","X"]');
+  check('...and says so when the link turned into a web page', await ev(() => /web page, not a file/.test(document.querySelector('#error-text').textContent)));
+  await ev(() => hideError());
+
+  // 26. Unknown size never reads "of 0 B"
+  await update([item('N', 'active', 5e6, 0)], 9000);
+  const unsized = await ev(() => document.querySelector('#current-meta').textContent + ' | ' + document.querySelector('#list .item').textContent.replace(/\s+/g, ' '));
+  check('unknown size reads "so far", not "of 0 B"', /so far/.test(unsized) && !/[/of] 0 B/.test(unsized) && !/ETA/.test(unsized), unsized);
+
+  // 27. Dropping a file explains itself, and never replaces the page
+  const dropped = await ev(() => {
+    const data = new DataTransfer(); data.items.add(new File(['x'], 'a.torrent'));
+    const on = (node) => { const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }); node.dispatchEvent(drop); return drop.defaultPrevented; };
+    return { app: on(document.querySelector('.app')), behind: on(document.querySelector('#settings-modal')), text: document.querySelector('#error-text').textContent };
+  });
+  check('a dropped file is explained and never opened', dropped.app && dropped.behind && /links, not files/.test(dropped.text), JSON.stringify(dropped));
+  await ev(() => hideError());
+
+  // 28. Nothing to clear, no button
+  await update([], 9000); await update([], 9000);
+  check('Clear finished hides when there is nothing to clear', await ev(() => document.querySelector('#clear-btn').hidden));
+
   // 11. Escape closes unsupported modal
   await ev(() => showUnsupported());
   await p.keyboard.press('Escape');

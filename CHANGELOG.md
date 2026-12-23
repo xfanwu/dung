@@ -10,8 +10,30 @@
 ### Changed
 - **The video helper (yt-dlp) is used only for the video sites Dung lists.** Any other web page gets a clear message instead of being saved as an HTML file, with the option to add video support and try it.
 
+- **Try again** on a failed download, which carries on from the part already saved. The reason is now in plain words ("not found — the link may have expired", "not enough disk space"); the original message is in the tooltip.
+- **`thunder://` links** are unwrapped to the normal link inside them. Dung used to accept them and then fail.
+- While there is nothing to measure (sniffing, or a server that doesn't say how big the file is) the beetle rolls on the spot instead of crossing the track over and over, and the text reads "5 MB so far" instead of "5 MB / 0 B".
+
 ### Fixed
+- **The beetle no longer races across the track or flashes for no reason.** It happened when
+  - a video came as two files (picture, then sound): each counted 0–100% on its own;
+  - one of several downloads finished and the rows changed places;
+  - several downloads went back to one, or the window had been covered for a while: the beetle ran after everything it had missed;
+  - a file without a known size finished;
+  - a magnet or slow link turned into its real download and briefly showed as two.
+
+  It also no longer celebrates at 99.6%.
 - **"yt-dlp exited with code 0"** on Pinterest and other videos: the video had been saved, but under another name than Dung expected.
+- **Clicks in History could get lost** while something was downloading, because the list was rebuilt several times a second.
+- Rows no longer change places when a download finishes, so Cancel can't land on the wrong one.
+- Escape closes one thing at a time (it closed Settings and History together), and Tab stays inside an open dialog.
+- Starting Dung twice shows the open window. Two copies used to write into the same unfinished files (Windows and Linux).
+- Dropping a file on a dialog no longer replaces the whole app with that file; dropping one on Home explains that Dung takes links.
+- Quitting stops a running video download instead of leaving it going in the background.
+- A slow or failing link no longer holds up the others pasted with it: every pasted link now runs on its own.
+- *Clear finished* also clears videos, and hides when there is nothing to clear.
+- Pasting a link again right after moving its file to the Trash downloads it, instead of saying you already have it.
+- Pause, Resume and Cancel show at once.
 
 ## 1.8.2 — Video links just work
 

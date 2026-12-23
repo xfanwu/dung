@@ -5,6 +5,7 @@
 const assert = require('node:assert');
 const http = require('node:http');
 const { classify, directLink } = require('../src/main/routing');
+const { wholeProgress } = require('../src/main/ytdlp');
 const { peek, dispositionName, chooseName } = require('../src/main/peek');
 
 const HF = 'https://huggingface.co/google/glr-v4';
@@ -45,6 +46,9 @@ const links = [
   ['https://github.com/a/b/blob/main/x.bin?download=true', 'https://github.com/a/b/blob/main/x.bin?download=true'],
   ['magnet:?xt=urn:btih:abc&dn=a+b', 'magnet:?xt=urn:btih:abc&dn=a+b'],
   ['not a link', 'not a link'],
+  // Xunlei links are a normal link in disguise.
+  [`thunder://${Buffer.from('AAhttps://example.com/电影.zipZZ').toString('base64')}`, 'https://example.com/电影.zip'],
+  ['thunder://nonsense', 'thunder://nonsense'],
 ];
 for (const [from, to] of links) assert.strictEqual(directLink(from), to, from);
 
@@ -135,6 +139,28 @@ async function peeks() {
   assert.deepStrictEqual(await peek(`${base}/a.zip`), { page: false, name: 'a.zip' }, 'unreachable, but named');
 }
 
+// Picture and sound are two files, each counted 0-100% by yt-dlp: together they
+// must read as one download that only ever moves forward.
+function videoProgress() {
+  const MB = 1e6;
+  const follow = (expected, steps) => {
+    const next = wholeProgress(expected);
+    return steps.map(([percent, total]) => next({ percent, total, speed: 1 }));
+  };
+  const forward = (list) => list.every((p, i) => !i || p.percent >= list[i - 1].percent);
+  const twoParts = [[0, 90 * MB], [50, 90 * MB], [100, 90 * MB], [100, 90 * MB], [0, 10 * MB], [50, 10 * MB], [100, 10 * MB]];
+
+  const known = follow([90 * MB, 10 * MB], twoParts);
+  assert.deepStrictEqual(known.map((p) => Math.round(p.percent)), [0, 45, 90, 90, 90, 95, 100]);
+  assert.strictEqual(known.at(-1).total, 100 * MB);
+  assert.ok(forward(known));
+  const unknown = follow([0, 0], twoParts);
+  assert.ok(forward(unknown) && unknown[2].percent < 95 && unknown.at(-1).percent > 99.9, 'sizes unknown');
+  assert.ok(forward(follow([], twoParts)), 'parts unknown');
+  assert.ok(forward(follow([0], [[10, 5 * MB], [30, 8 * MB], [24, 12 * MB], [60, 9 * MB], [100, 9 * MB]])), 'a stream that re-estimates');
+}
+
+videoProgress();
 peeks().then(
   () => console.log('routing: all passed'),
   (err) => {

@@ -226,6 +226,8 @@ There is no test runner — the checks are real downloads through the real engin
 node scripts/smoke-engine.js                   # spawn, download, verify bytes, pause, resume, remove, shutdown
 node scripts/smoke-x.js                        # resolve a real X post, download it, check the MP4 header
 npm run test:ui                                # replay Home/lanes/finish/recovery flows in headless Chromium
+npm run test:motion                            # watch the beetle frame by frame: no leaps, no empty frames
+xvfb-run -a npm run test:edge                  # real app: retry, second copy, dropped files, quitting mid-video
 npm run test:app                               # the real app + bundled aria2 + a local server: 36 edge cases
                                                # (duplicates, conflicts, pause, cancel, 404, crash, relaunch…)
                                                # on Linux without a display: xvfb-run -a npm run test:app

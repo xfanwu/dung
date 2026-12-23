@@ -43,5 +43,11 @@ jobs:
       - name: UI flow test
         run: npm run test:ui
 
+      - name: Beetle motion test
+        run: npm run test:motion
+
       - name: Real-app end-to-end test
         run: xvfb-run -a npm run test:app
+
+      - name: Real-app edge cases
+        run: xvfb-run -a npm run test:edge

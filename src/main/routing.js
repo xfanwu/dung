@@ -44,13 +44,21 @@ function huggingFaceFile(parsed) {
   return /^(\/(?:(?:datasets|spaces)\/)?[^/]+(?:\/[^/]+)?\/)(blob|resolve)(\/[^/]+\/.+)$/.exec(parsed.pathname);
 }
 
+/** thunder:// (Xunlei) links are an ordinary link in base64, between AA and ZZ. */
+function unwrapThunder(value) {
+  const match = /^thunder:\/\/([\w+/=-]+?)\/?$/i.exec(value);
+  if (!match) return value;
+  const inner = /^AA(.+)ZZ$/s.exec(Buffer.from(match[1], 'base64').toString('utf8'));
+  return inner ? inner[1].trim() : value;
+}
+
 /**
  * The file behind a link. Copying a Hugging Face file from the address bar
  * gives its /blob/ page; the file itself is the same path under /resolve/.
- * Every other link comes back untouched.
+ * A thunder:// link is unwrapped. Every other link comes back untouched.
  */
 function directLink(url) {
-  const value = String(url || '').trim();
+  const value = unwrapThunder(String(url || '').trim());
   const parsed = parse(value);
   const file = huggingFaceFile(parsed);
   if (!file) return value;
