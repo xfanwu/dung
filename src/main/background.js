@@ -8,6 +8,9 @@
  *
  * The way back in is the Dock icon on a Mac and a tray icon elsewhere; starting
  * Dung again works everywhere.
+ *
+ * An AI agent starts Dung with no window at all. Then there is nothing to show
+ * and no one to notify: Dung works, answers and quits when it has been idle.
  */
 
 const path = require('node:path');
@@ -22,18 +25,20 @@ const RUNNING = new Set(['probing', 'active', 'waiting']);
  * @param {object} deps
  * @param {() => object[]} deps.items      every download, as shown in the window
  * @param {() => boolean} deps.needsUser   a question is waiting for an answer
+ * @param {() => boolean} deps.agentWaiting  an AI agent is waiting for an answer
  * @param {() => void} deps.show           bring the window back
  * @param {(line: string) => void} deps.log
  */
-function createBackground({ items, needsUser, show, log }) {
+function createBackground({ items, needsUser, agentWaiting, show, log }) {
   let timer = null;
   let tray = null;
+  let unseen = false; // started without a window
   let quietChecks = 0;
   let doneAt = 0;
   let notice = null; // kept: a collected notification loses its click
   const watched = new Map(); // gid -> last seen item, for what ran while hidden
 
-  const busy = () => items().some((item) => RUNNING.has(item.status));
+  const busy = () => agentWaiting() || items().some((item) => RUNNING.has(item.status));
 
   function notify(title, body) {
     if (!Notification.isSupported()) return;
@@ -68,9 +73,9 @@ function createBackground({ items, needsUser, show, log }) {
     if (quietChecks < 2) return;
     if (!doneAt) {
       doneAt = Date.now();
-      report();
+      if (!unseen) report();
     }
-    const stay = needsUser() || [...watched.values()].some((item) => item.status === 'error');
+    const stay = !unseen && (needsUser() || [...watched.values()].some((item) => item.status === 'error'));
     if (stay || Date.now() - doneAt < QUIT_AFTER_MS) return;
     clearInterval(timer);
     app.quit();
@@ -88,8 +93,23 @@ function createBackground({ items, needsUser, show, log }) {
     }
   }
 
+  function watch() {
+    watched.clear();
+    quietChecks = 0;
+    doneAt = 0;
+    check();
+    timer = setInterval(check, CHECK_MS);
+  }
+
   return {
     busy,
+
+    /** Dung was started for an agent: no window, no icon, no notifications. */
+    start() {
+      log('[background] started without a window');
+      unseen = true;
+      watch();
+    },
 
     /** Hides the window and keeps going. `firstTime` explains where it went. */
     enter(win, { firstTime = false } = {}) {
@@ -106,16 +126,13 @@ function createBackground({ items, needsUser, show, log }) {
       if (timer) return;
       log('[background] window closed, still downloading');
       addTray();
-      watched.clear();
-      quietChecks = 0;
-      doneAt = 0;
-      check();
-      timer = setInterval(check, CHECK_MS);
+      watch();
       if (firstTime) notify('Still rolling', 'Dung keeps downloading and quits by itself when it is done.');
     },
 
     /** The window is back. */
     leave() {
+      unseen = false;
       clearInterval(timer);
       timer = null;
       if (tray) tray.destroy();

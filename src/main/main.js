@@ -21,14 +21,26 @@ const { isExtractorUrl, findYtDlp, findFfmpeg, downloadUrl: ytdlpDownloadUrl, pr
 const { classify, directLink } = require('./routing');
 const { peek } = require('./peek');
 const { createBackground } = require('./background');
+const { createActions } = require('./agent-actions');
+const { createAgentServer } = require('./agent-server');
+const { tidyName } = require('./agent-folder');
 
 const pkg = require('../../package.json');
 app.setName(pkg.productName || pkg.name);
 
+if (process.env.DUNG_PROFILE) app.setPath('userData', process.env.DUNG_PROFILE); // tests
+
+// Started for an AI agent (src/agent/stdio.js): work without a window or a Dock
+// icon until someone opens Dung.
+const BACKGROUND = process.argv.includes('--background');
+if (BACKGROUND && app.dock) app.dock.hide();
+
 // One Dung per profile. A second copy would resume the same unfinished
 // downloads and write into the same files, so show the open window instead.
 if (!app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', () => showWindow());
+app.on('second-instance', (_event, argv) => {
+  if (!argv.includes('--background')) showWindow();
+});
 
 const DEFAULTS = {
   dir: '',
@@ -206,10 +218,13 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
 
   // The engine usually boots before the renderer subscribes, so replay the
-  // current status once the page is live.
+  // current status once the page is live, and any question asked before that.
   win.webContents.on('did-finish-load', () => {
-    if (win && !win.isDestroyed()) win.webContents.send('engine:status', lastStatus);
+    send('engine:status', lastStatus);
+    for (const info of conflicts.values()) send('download:conflict', info);
+    broadcast(true);
   });
+  watchUpdates();
 
   // Closing the window doesn't stop a download (background.js).
   win.on('close', (event) => {
@@ -321,12 +336,14 @@ function createWindow() {
 const background = createBackground({
   items: () => [...(lastPayload.items || []), ...externalItems()],
   needsUser: () => conflicts.size > 0,
+  agentWaiting: () => Boolean(agentServer && agentServer.active()),
   show: () => showWindow(),
   log: writeLog,
 });
 
 function showWindow() {
   background.leave();
+  if (app.dock && !app.dock.isVisible()) app.dock.show();
   if (!win || win.isDestroyed()) {
     if (app.isReady()) createWindow();
     return;
@@ -530,6 +547,25 @@ const jobs = new Map();
 const conflicts = new Map();
 const hiddenResults = new Set();
 const continues = new Map(); // aria2 gid -> the "sniffing" row it took over from
+
+// A download can change its id: a slow link becomes a real download, a magnet
+// becomes its files, a taken name or a retry starts it anew. An AI agent keeps
+// the id it was given, so remember where each one went (also after a restart).
+let replaced = new Map(); // id -> the id that took over
+const forAgent = new Set(); // aria2 gids an agent asked for
+
+function replace(from, to) {
+  if (from === to || replaced.get(from) === to) return;
+  replaced.set(from, to);
+  writeJson(file('ids.json'), [...replaced].slice(-500));
+}
+
+function currentId(id) {
+  let now = id;
+  for (let i = 0; i < 20 && replaced.has(now); i += 1) now = replaced.get(now);
+  return now;
+}
+
 let jobSeq = 0;
 let conflictSeq = 0;
 let lastPayload = { items: [], global: { downloadSpeed: 0, numActive: 0, numWaiting: 0, numStopped: 0 } };
@@ -561,15 +597,17 @@ function detectConflicts(items) {
     // The "existing file" is another download still writing it. Never offer
     // Overwrite here. Same link: a true duplicate, drop it quietly. Different
     // link that happens to share the file name: download it alongside.
+    // Nor for an agent's download: it was promised that nothing is overwritten.
     const writer = busyWriter(target, item.gid);
-    if (writer) {
+    if (writer || forAgent.has(item.gid)) {
       hiddenResults.add(item.gid);
       if (aria) aria.clearResult(item.gid);
-      if (item.url && item.url !== writer.url && aria) {
+      if (item.url && !(writer && item.url === writer.url) && aria) {
         const out = uniqueName(dir, path.basename(target));
-        aria.add([item.url], { dir, out }).catch((err) => writeLog(`[rename] ${err.message}`));
-        writeLog(`[rename] ${path.basename(target)} is busy; downloading ${item.url} as ${out}`);
+        aria.add([item.url], { dir, out }).then((gid) => replace(item.gid, gid), (err) => writeLog(`[rename] ${err.message}`));
+        writeLog(`[rename] ${path.basename(target)} is taken; downloading ${item.url} as ${out}`);
       } else {
+        if (writer) replace(item.gid, writer.gid);
         writeLog(`[duplicate] ${path.basename(target)} is already downloading; dropped ${item.gid}`);
       }
       continue;
@@ -749,20 +787,23 @@ async function trashPartials(item) {
   }
 }
 
+// Every download as the window shows it (and an agent sees it).
+function visibleItems() {
+  return [
+    ...(lastPayload.items || []).filter((item) => !conflicts.has(item.gid) && !hiddenResults.has(item.gid)),
+    ...externalItems(),
+  ]
+    .filter((item) => !hiddenPaths.has(item.path))
+    .map((item) => withPresence(continues.has(item.gid) ? { ...item, from: continues.get(item.gid) } : item));
+}
+
 function broadcast(force = false) {
   const now = Date.now();
   if (!force && now - lastBroadcast < 400) return;
   lastBroadcast = now;
 
   send('engine:update', {
-    items: [
-      ...(lastPayload.items || []).filter(
-        (item) => !conflicts.has(item.gid) && !hiddenResults.has(item.gid)
-      ),
-      ...externalItems(),
-    ]
-      .filter((item) => !hiddenPaths.has(item.path))
-      .map((item) => withPresence(continues.has(item.gid) ? { ...item, from: continues.get(item.gid) } : item)),
+    items: visibleItems(),
     global: lastPayload.global,
     history: history
       .filter((entry) => !hiddenPaths.has(entry.path))
@@ -816,12 +857,13 @@ function nameFromUrl(url) {
  * A row appears immediately as "detecting", because probing a URL can take up
  * to twelve seconds and silence would look like a broken button.
  */
-function createProbeJob(url) {
+function createProbeJob(url, dir = settings.dir) {
   const job = {
-    id: `yt:${(jobSeq += 1)}`,
+    // Unique across launches: finished ones are looked up in History by it.
+    id: `yt:${Date.now().toString(36)}-${(jobSeq += 1)}`,
     url,
     name: nameFromUrl(url),
-    dir: settings.dir,
+    dir,
     status: 'probing',
     slow: false,
     percent: 0,
@@ -1003,6 +1045,8 @@ function startEngine() {
       if (job.gid && (payload.items || []).some((item) => item.gid === job.gid)) jobs.delete(job.id);
     }
     trackActivity([...(payload.items || []), ...externalItems()]);
+    // A magnet's info step hands over to the real download.
+    for (const item of payload.items || []) if (item.from) replace(item.from, item.gid);
     // Once aria2 reports a link, its real status decides whether it is busy.
     for (const item of payload.items || []) recentAdds.delete(sourceKey(item.url));
     recordHistory(payload.items);
@@ -1082,9 +1126,17 @@ function recordHistory(items) {
   let changed = false;
   for (const item of items) {
     if (item.status !== 'complete' || !item.path) continue;
-    const exists = history.some((entry) => entry.path === item.path);
-    if (exists) continue;
+    const entry = history.find((one) => one.path === item.path);
+    if (entry) {
+      // The same file once more. Its new id leads here too.
+      if (!(entry.gids || []).includes(item.gid)) {
+        entry.gids = [item.gid, ...(entry.gids || [])].slice(0, 5);
+        changed = true;
+      }
+      continue;
+    }
     history.unshift({
+      gids: [item.gid],
       id: `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       name: item.name,
       path: item.path,
@@ -1397,7 +1449,9 @@ function toolStatus() {
 
 ipcMain.handle('tools:status', () => toolStatus());
 
-ipcMain.handle('settings:update', async (_event, patch) => {
+ipcMain.handle('settings:update', (_event, patch) => updateSettings(patch));
+
+async function updateSettings(patch) {
   for (const key of ['aria2Path', 'ytdlpPath']) {
     if (!(key in patch)) continue;
     patch[key] = normalizeToolPath(patch[key]);
@@ -1445,7 +1499,7 @@ ipcMain.handle('settings:update', async (_event, patch) => {
   }
 
   return settings;
-});
+}
 
 /* ---------- public trackers (opt-in) ---------- */
 
@@ -1557,8 +1611,9 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
   for (const token of [...pendingTrash.keys()]) await commitTrash(token);
 
   // `again`: the user asked for a second copy of a file they already have.
-  // It is ours, not an aria2 option, so keep it out of what aria2 receives.
-  const { again = false, ...options } = rawOptions || {};
+  // `agent`: an AI agent asked, so no questions: a taken name gets a new one.
+  // Both are ours, not aria2 options, so keep them out of what aria2 receives.
+  const { again = false, agent = false, ...options } = rawOptions || {};
   const result = { gids: [], jobs: [], skipped: [], duplicates: [], already: [], pages: [], conflicts: [] };
 
   const claim = (url) => {
@@ -1587,13 +1642,19 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
     }
     claim(url);
     // A second copy never overwrites: it lands next to the first.
-    const secondCopy = have ? uniqueName(path.dirname(have.path), have.name) : '';
-    runs.push({ url, kind, out: secondCopy || options.out, job: createProbeJob(url) });
+    const secondCopy = have && !(agent && options.dir) ? uniqueName(path.dirname(have.path), have.name) : '';
+    runs.push({ url, kind, out: secondCopy || options.out, job: createProbeJob(url, options.dir) });
   }
 
-  async function queue({ url, out, job }) {
+  async function queue({ url, out, own, job }) {
     const target = { dir: settings.dir, ...options };
     if (out) target.out = out;
+    // For an agent Dung decides the name, not the server when aria2 asks it.
+    if (agent && (out || own)) {
+      const name = tidyName(out || own);
+      const taken = fs.existsSync(path.join(target.dir, name)) && !options.out;
+      target.out = taken ? uniqueName(target.dir, name) : name;
+    }
     // Public trackers (opt-in) for magnet links only: private-tracker torrents
     // come as .torrent files and must never be announced to public trackers.
     if (settings.publicTrackers && /^magnet:/i.test(url)) {
@@ -1607,11 +1668,13 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
     try {
       const gid = await requireEngine().add([url], target);
       result.gids.push(gid);
+      if (agent) forAgent.add(gid);
       // Its "sniffing" row (slow servers only) stays until aria2 reports the
       // download, so the screen never blinks empty in between.
       if (job && jobs.has(job.id)) {
         job.gid = gid;
         continues.set(gid, job.id);
+        replace(job.id, gid);
         setTimeout(() => {
           if (jobs.delete(job.id)) broadcast(true);
         }, 5000);
@@ -1621,6 +1684,12 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       if (job) jobs.delete(job.id);
       const conflict = conflictFromError(err.message, url, target);
       if (!conflict) throw err;
+      if (agent) {
+        const copy = await resolveConflict({ id: conflict.id, action: 'keep-both' });
+        forAgent.add(copy.gid);
+        result.gids.push(copy.gid);
+        return;
+      }
       result.conflicts.push(conflict);
     }
   }
@@ -1640,7 +1709,7 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
   }
 
   async function run({ url, kind, out, job }) {
-    if (kind === 'direct' && !/^https?:/i.test(url)) return queue({ url, out });
+    if (kind === 'direct' && !/^https?:/i.test(url)) return queue({ url, out, own: /^magnet:/i.test(url) ? '' : nameFromUrl(url) });
 
     if (kind === 'x') {
       const post = await ask(job, () => resolveX(url, (line) => send('engine:log', line)));
@@ -1662,7 +1731,7 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
       const seen = await ask(job, () => peek(url));
       if (job.cancelled) return release(url);
       claim(url); // asking can outlast the first claim
-      if (!seen.page) return queue({ url, out: out || seen.name, job });
+      if (!seen.page) return queue({ url, out: out || seen.name, own: seen.own, job });
 
       // A web page. Try the video helper only if it is already here: never
       // fetch it on a guess.
@@ -1713,7 +1782,9 @@ async function addDownloads({ urls: pasted, options: rawOptions }, claimed) {
   return result;
 }
 
-ipcMain.handle('download:resolve', async (_event, { id, action }) => {
+ipcMain.handle('download:resolve', (_event, answer) => resolveConflict(answer));
+
+async function resolveConflict({ id, action }) {
   const info = conflicts.get(id);
   if (!info) throw new Error('This download conflict is no longer pending');
   if (!aria || !aria.running) throw new Error('Download engine is not running');
@@ -1730,6 +1801,7 @@ ipcMain.handle('download:resolve', async (_event, { id, action }) => {
   if (action === 'keep-both') {
     const out = uniqueName(info.dir, info.name);
     const newGid = await aria.add([info.url], { dir: info.dir, out });
+    if (info.gid) replace(info.gid, newGid);
     return { ok: true, gid: newGid, name: out };
   }
 
@@ -1745,11 +1817,12 @@ ipcMain.handle('download:resolve', async (_event, { id, action }) => {
     }
 
     const newGid = await aria.add([info.url], { dir: info.dir, out: info.name });
+    if (info.gid) replace(info.gid, newGid);
     return { ok: true, gid: newGid };
   }
 
   throw new Error(`Unknown conflict action: ${action}`);
-});
+}
 
 // Buttons can be clicked while the downloader restarts; say so plainly
 // instead of throwing "cannot read properties of null".
@@ -1775,7 +1848,9 @@ ipcMain.handle('download:resume', async (_event, gid) => {
 
 // A failed download, once more: same link, same file name, so aria2 carries on
 // from the part it already has.
-ipcMain.handle('download:retry', async (_event, gid) => {
+ipcMain.handle('download:retry', (_event, gid) => retryDownload(gid));
+
+async function retryDownload(gid, { agent = false } = {}) {
   if (hiddenResults.has(gid)) return null; // a double click: already on it
   const failed = jobs.get(gid) || (lastPayload.items || []).find((item) => item.gid === gid);
   if (!failed || !failed.url) throw new Error('Dung no longer has this link. Paste it again.');
@@ -1787,10 +1862,15 @@ ipcMain.handle('download:retry', async (_event, gid) => {
   recentAdds.delete(sourceKey(failed.url));
   broadcast(true);
   const sameFile = !failed.torrent && failed.path ? { dir: failed.dir, out: path.basename(failed.path) } : {};
-  return addDownloads({ urls: [failed.url], options: { ...sameFile, again: true } }, []);
-});
+  const result = await addDownloads({ urls: [failed.url], options: { ...sameFile, again: true, agent } }, []);
+  const next = [...result.gids, ...result.jobs][0];
+  if (next) replace(gid, next);
+  return result;
+}
 
-ipcMain.handle('download:remove', async (_event, gid) => {
+ipcMain.handle('download:remove', (_event, gid) => removeDownload(gid));
+
+async function removeDownload(gid) {
   // A cancelled link is free to be pasted again right away.
   const gone = (lastPayload.items || []).find((item) => item.gid === gid);
   if (gone && gone.url) recentAdds.delete(sourceKey(gone.url));
@@ -1807,7 +1887,7 @@ ipcMain.handle('download:remove', async (_event, gid) => {
   // Cancelling (not removing a finished one): trash the partial it left.
   if (gone && gone.status !== 'complete') trashPartials(gone);
   return true;
-});
+}
 
 ipcMain.handle('history:forget', (_event, id) => {
   history = history.filter((entry) => entry.id !== id);
@@ -1872,6 +1952,7 @@ ipcMain.handle('app:open', async (_event, target) => {
 app.whenReady().then(async () => {
   settings = { ...DEFAULTS, ...readJson(file('settings.json'), {}) };
   history = readJson(file('history.json'), []);
+  replaced = new Map(readJson(file('ids.json'), []));
 
   console.log(`[app] ${app.getName()} · userData: ${app.getPath('userData')}`);
   writeLog(`[app] started, version ${app.getVersion()}`);
@@ -1881,18 +1962,70 @@ app.whenReady().then(async () => {
   if (!settings.dir) settings.dir = app.getPath('downloads');
 
   buildMenu();
-  createWindow();
-  await startEngine();
-
-  setTimeout(() => {
-    runUpdateCheck().catch((err) => console.error('[update] check failed', err.message));
-  }, 8000);
-
-  setInterval(() => {
-    runUpdateCheck().catch((err) => console.error('[update] check failed', err.message));
-  }, 6 * 60 * 60 * 1000).unref();
-
+  if (BACKGROUND) background.start();
+  else createWindow();
   app.on('activate', () => showWindow());
+  agentServer.listen();
+  await startEngine();
+});
+
+// Only once there is a window to show the news in.
+let updatesWatched = false;
+function watchUpdates() {
+  if (updatesWatched) return;
+  updatesWatched = true;
+  const look = () => runUpdateCheck().catch((err) => console.error('[update] check failed', err.message));
+  setTimeout(look, 8000);
+  setInterval(look, 6 * 60 * 60 * 1000).unref();
+}
+
+/* ---------- AI agents ----------
+   The tools an agent can use (src/agent/tools.js), carried out with the same
+   functions as the buttons in the window. */
+
+const agentServer = createAgentServer({
+  profile: app.getPath('userData'),
+  leaving: () => leaving,
+  log: writeLog,
+  run: createActions({
+    places: () => ({ home: app.getPath('home'), downloads: settings.dir }),
+    ready: async () => {
+      for (let i = 0; i < 150 && !(aria && aria.running && lastStatus.ok); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (!aria || !aria.running) throw new Error(`Dung can’t download right now (${lastStatus.error || 'still starting'}). Ask the user to open Dung.`);
+      await aria.refresh();
+    },
+    items: visibleItems,
+    history: () => history.filter((entry) => !hiddenPaths.has(entry.path)),
+    current: currentId,
+    running: (link) => {
+      const url = directLink(link);
+      return visibleItems().find((item) => sameSource(item.url, url) && RUNNING_STATUSES.has(item.status));
+    },
+    add: async (link, options) => {
+      const claimed = [];
+      try {
+        return await addDownloads({ urls: [link], options: { ...options, agent: true } }, claimed);
+      } catch (err) {
+        for (const url of claimed) recentAdds.delete(url);
+        throw err;
+      }
+    },
+    addVideoSupport: async () => {
+      if (!findYtDlp(settings.ytdlpPath, file('bin'))) await installYtDlp();
+    },
+    retry: (gid) => retryDownload(gid, { agent: true }),
+    pause: (gid) => requireEngine().pause(gid),
+    resume: (gid) => requireEngine().resume(gid),
+    cancel: removeDownload,
+    refresh: async () => {
+      if (aria) await aria.refresh();
+    },
+    limit: () => String(settings.globalLimit || '0'),
+    setLimit: async (globalLimit) => {
+      await updateSettings({ globalLimit });
+      send('settings:changed', settings); // the window has its own copy
+    },
+  }),
 });
 
 app.on('window-all-closed', () => {
@@ -1901,6 +2034,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', async (event) => {
   leaving = true;
+  agentServer.close();
   // yt-dlp is its own process: left alone it would go on downloading, unseen.
   for (const job of jobs.values()) if (job.child) job.child.kill('SIGTERM');
 

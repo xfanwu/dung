@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   untrash: (token) => ipcRenderer.invoke('file:untrash', token),
   onTrashFailed: subscribe('file:trash-failed'),
   onClipboardLink: subscribe('clipboard:link'),
+  onSettings: subscribe('settings:changed'),
   onUpdateStatus: subscribe('update:status'),
   onUpdateProgress: subscribe('update:progress'),
   onOpenSettings: subscribe('ui:open-settings'),

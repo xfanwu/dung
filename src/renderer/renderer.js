@@ -1575,6 +1575,12 @@ window.api.onStatus((status) => {
   setEngine(status);
 });
 
+// Changed by an AI agent.
+window.api.onSettings((settings) => {
+  state.settings = settings;
+  if (!settingsModal.hidden) fillSettingsForm();
+});
+
 window.api.onUpdateStatus(applyUpdateStatus);
 
 window.api.onOpenSettings(openSettings);
