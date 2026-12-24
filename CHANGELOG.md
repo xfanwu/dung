@@ -1,33 +1,18 @@
 # Changelog
 
-## 1.9.0 — Dung for AI agents
+## 1.9.0 — Dung for AI agents, and any file of any type
 
 ### New
 - **AI agents can download with Dung.** Settings → *AI agents* lists the ones on your computer (Claude Code, Claude Desktop, Codex, Cursor); click **Connect**, then ask the agent for a file. Any other agent that speaks MCP works too, with **Copy setup**. There is nothing else to install.
 - **No window needed.** If Dung isn't running, the agent starts it in the background, without a window or a Dock icon. Downloads go on after the agent has finished, and Dung quits when there is nothing left to do. Open Dung at any time to see what an agent is downloading.
 - **What an agent can do:** download any link Dung supports, follow its progress, wait for the finished file, pause, resume, cancel, try again, and change the speed limit. **What it can't:** overwrite or delete your finished files, change other settings, or save into system or hidden folders. If a name is taken, it gets a second copy.
 - Everything stays on your computer. Only programs running as you can reach Dung.
-
-### Fixed
-- **Windows: Dung didn't recognize its own files.** The downloader writes paths as `C:/…` and Windows as `C:\…`, so Dung missed, for example, that a file it was about to overwrite was still being downloaded.
-- **Cancelling a torrent moves only its own files to the Trash.** If a folder of the same name was already there, everything in it used to go too.
-- Cancelling a video early no longer moves other programs' `.part` files to the Trash.
-- A link with a line break in it (inside a `thunder://` link, for example) is refused. It could have added downloads of its own, with other settings, to Dung's list.
-- A speed limit in GB/s kept Dung from starting the next time.
-- With more than 200 downloads, the newest finished ones were missing from the list and from History.
-- *Try again* on a video or torrent uses the folder it was in, also if you have changed the download folder since.
-- *Keep both* works for torrents: the second one gets a folder of its own.
-
-## 1.8.3 — Any file, any type
-
-### New
 - **Every file type downloads directly.** Dung no longer needs to know a file's extension: it asks the server what the link is, and anything that isn't a web page goes straight to the downloader. Before, an unfamiliar type (`.tflite`, `.gguf`, `.safetensors`…) was first treated as a possible video and fetched the 35 MB video helper for nothing.
 - **Files keep their real name.** Many sites redirect a download to a CDN address that is just a long hash. Dung now saves under the name the server gives, or the one in the link you pasted.
 - **Hugging Face files.** Model weights and datasets download directly. The address of a file's page (`/blob/`) works too, and so does hf-mirror.com.
 
 ### Changed
 - **The video helper (yt-dlp) is used only for the video sites Dung lists.** Any other web page gets a clear message instead of being saved as an HTML file, with the option to add video support and try it.
-
 - **Try again** on a failed download, which carries on from the part already saved. The reason is now in plain words ("not found — the link may have expired", "not enough disk space"); the original message is in the tooltip.
 - **`thunder://` links** are unwrapped to the normal link inside them. Dung used to accept them and then fail.
 - **Closing the window no longer stops a download.** Dung hides, finishes in the background, tells you with a notification and then quits. Click the Dock icon (Mac) or the tray icon (Windows, Linux) to get the window back. With nothing running, closing still quits.
@@ -54,6 +39,14 @@
 - *Clear finished* also clears videos, and hides when there is nothing to clear.
 - Pasting a link again right after moving its file to the Trash downloads it, instead of saying you already have it.
 - Pause, Resume and Cancel show at once.
+- **Windows: Dung didn't recognize its own files.** The downloader writes paths as `C:/…` and Windows as `C:\…`, so Dung missed, for example, that a file it was about to overwrite was still being downloaded.
+- **Cancelling a torrent moves only its own files to the Trash.** If a folder of the same name was already there, everything in it used to go too.
+- Cancelling a video early no longer moves other programs' `.part` files to the Trash.
+- A link with a line break in it (inside a `thunder://` link, for example) is refused. It could have added downloads of its own, with other settings, to Dung's list.
+- After setting a speed limit in GB/s, Dung could no longer download from the next start on.
+- With more than 200 downloads, the newest finished ones were missing from the list and from History.
+- *Try again* on a video or torrent uses the folder it was in, also if you have changed the download folder since.
+- *Keep both* works for torrents: the second one gets a folder of its own.
 
 ## 1.8.2 — Video links just work
 
