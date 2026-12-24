@@ -1167,6 +1167,40 @@ dung-progress {
   outline-offset: 2px;
 }
 
+/* AI agents: one row per agent found on this computer. */
+.agents h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.agents p {
+  margin: 3px 0 10px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.agents ul {
+  list-style: none;
+}
+
+.agents ul:empty {
+  display: none;
+}
+
+.agents .option {
+  cursor: default;
+  padding: 11px 16px;
+}
+
+.agents .option-text .is-bad {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.agents .mini {
+  flex: none;
+}
+
 .advanced > summary {
   list-style: none;
   cursor: pointer;

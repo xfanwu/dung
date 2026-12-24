@@ -1,9 +1,57 @@
 # Changelog
 
+## 1.9.0 — Dung for AI agents, and any file of any type
+
+### New
+- **AI agents can download with Dung.** Settings → *AI agents* lists the ones on your computer (Claude Code, Claude Desktop, Codex, Cursor); click **Connect**, then ask the agent for a file. Any other agent that speaks MCP works too, with **Copy setup**. There is nothing else to install.
+- **No window needed.** If Dung isn't running, the agent starts it in the background, without a window or a Dock icon. Downloads go on after the agent has finished, and Dung quits when there is nothing left to do. Open Dung at any time to see what an agent is downloading.
+- **What an agent can do:** download any link Dung supports, follow its progress, wait for the finished file, pause, resume, cancel, try again, and change the speed limit. **What it can't:** overwrite or delete your finished files, change other settings, or save into system or hidden folders. If a name is taken, it gets a second copy.
+- Everything stays on your computer. Only programs running as you can reach Dung.
+- **Every file type downloads directly.** Dung no longer needs to know a file's extension: it asks the server what the link is, and anything that isn't a web page goes straight to the downloader. Before, an unfamiliar type (`.tflite`, `.gguf`, `.safetensors`…) was first treated as a possible video and fetched the 35 MB video helper for nothing.
+- **Files keep their real name.** Many sites redirect a download to a CDN address that is just a long hash. Dung now saves under the name the server gives, or the one in the link you pasted.
+- **Hugging Face files.** Model weights and datasets download directly. The address of a file's page (`/blob/`) works too, and so does hf-mirror.com.
+
+### Changed
+- **The video helper (yt-dlp) is used only for the video sites Dung lists.** Any other web page gets a clear message instead of being saved as an HTML file, with the option to add video support and try it.
+- **Try again** on a failed download, which carries on from the part already saved. The reason is now in plain words ("not found — the link may have expired", "not enough disk space"); the original message is in the tooltip.
+- **`thunder://` links** are unwrapped to the normal link inside them. Dung used to accept them and then fail.
+- **Closing the window no longer stops a download.** Dung hides, finishes in the background, tells you with a notification and then quits. Click the Dock icon (Mac) or the tray icon (Windows, Linux) to get the window back. With nothing running, closing still quits.
+- While there is nothing to measure (sniffing, or a server that doesn't say how big the file is) the beetle rolls on the spot instead of crossing the track over and over, and the text reads "5 MB so far" instead of "5 MB / 0 B".
+
+### Fixed
+- **The beetle no longer races across the track or flashes for no reason.** It happened when
+  - a video came as two files (picture, then sound): each counted 0–100% on its own;
+  - one of several downloads finished and the rows changed places;
+  - several downloads went back to one, or the window had been covered for a while: the beetle ran after everything it had missed;
+  - a file without a known size finished;
+  - a magnet or slow link turned into its real download and briefly showed as two.
+
+  It also no longer celebrates at 99.6%.
+- **"yt-dlp exited with code 0"** on Pinterest and other videos: the video had been saved, but under another name than Dung expected.
+- **Clicks in History could get lost** while something was downloading, because the list was rebuilt several times a second.
+- Rows no longer change places when a download finishes, so Cancel can't land on the wrong one.
+- Escape closes one thing at a time (it closed Settings and History together), and Tab stays inside an open dialog.
+- Starting Dung twice shows the open window. Two copies used to write into the same unfinished files (Windows and Linux).
+- Dropping a file on a dialog no longer replaces the whole app with that file; dropping one on Home explains that Dung takes links.
+- Quitting right after a download finished no longer fetches the same file again on the next start, only to ask whether to overwrite it.
+- Quitting stops a running video download instead of leaving it going in the background.
+- A slow or failing link no longer holds up the others pasted with it: every pasted link now runs on its own.
+- *Clear finished* also clears videos, and hides when there is nothing to clear.
+- Pasting a link again right after moving its file to the Trash downloads it, instead of saying you already have it.
+- Pause, Resume and Cancel show at once.
+- **Windows: Dung didn't recognize its own files.** The downloader writes paths as `C:/…` and Windows as `C:\…`, so Dung missed, for example, that a file it was about to overwrite was still being downloaded.
+- **Cancelling a torrent moves only its own files to the Trash.** If a folder of the same name was already there, everything in it used to go too.
+- Cancelling a video early no longer moves other programs' `.part` files to the Trash.
+- A link with a line break in it (inside a `thunder://` link, for example) is refused. It could have added downloads of its own, with other settings, to Dung's list.
+- After setting a speed limit in GB/s, Dung could no longer download from the next start on.
+- With more than 200 downloads, the newest finished ones were missing from the list and from History.
+- *Try again* on a video or torrent uses the folder it was in, also if you have changed the download folder since.
+- *Keep both* works for torrents: the second one gets a folder of its own.
+
 ## 1.8.2 — Video links just work
 
 ### Fixed
-- **"yt-dlp not found" on the first video link** (Pinterest, YouTube, X…). Dung now fetches its free video helper automatically the first time you paste a video page, then carries on with the download — no error, no extra button.
+- **"yt-dlp not found" on the first video link** (Pinterest, TikTok, Vimeo…). Dung now fetches its free video helper automatically the first time you paste a video page, then carries on with the download — no error, no extra button.
 - **Auto-detect in Settings → Advanced now shows what it found.** Under the yt-dlp and aria2 fields Dung says which copy it is using (built in, fetched, or a path like `/opt/homebrew/bin/yt-dlp`) or that none was found. A path that can't be run is refused with a message instead of being silently ignored, and pasted paths with quotes, `~` or `\ ` escapes now work. yt-dlp is also found in `~/.local/bin`, MacPorts, winget, Scoop and Chocolatey.
 
 ## 1.8.1 — Better at finding peers

@@ -3,6 +3,8 @@ name: test
 # Runs every check on Linux: the bundled aria2 is compiled from the pinned
 # source, then the engine smoke test, the UI flow test and the real-app
 # end-to-end suite (Electron under a virtual display) all run against it.
+# The part for AI agents starts processes and talks to them differently on each
+# system, so it also runs on macOS and Windows, against a packaged Dung.
 
 on:
   push:
@@ -37,8 +39,72 @@ jobs:
       - name: Engine smoke test (real download through the bundled aria2)
         run: ARIA2C="$PWD/vendor/bin/aria2c" node scripts/smoke-engine.js
 
+      - name: Link routing test
+        run: npm run test:routing
+
       - name: UI flow test
         run: npm run test:ui
 
+      - name: Beetle motion test
+        run: npm run test:motion
+
       - name: Real-app end-to-end test
         run: xvfb-run -a npm run test:app
+
+      - name: Real-app edge cases
+        run: xvfb-run -a npm run test:edge
+
+      - name: AI agents
+        run: xvfb-run -a npm run test:agent
+
+  agents:
+    name: AI agents (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: aria2 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install aria2
+          echo "ARIA2C=$(brew --prefix)/bin/aria2c" >> "$GITHUB_ENV"
+
+      - name: aria2 (Windows)
+        if: runner.os == 'Windows'
+        run: npm run vendor
+
+      - name: Package Dung
+        run: npx electron-builder --dir --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Protocol, folders, connecting
+        run: node scripts/agent-test.js
+
+      - name: Agents and the packaged Dung
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then DUNG_APP="$(ls -d dist/mac*/Dung.app)/Contents/MacOS/Dung"; else DUNG_APP=dist/win-unpacked/Dung.exe; fi
+          export DUNG_APP
+          node scripts/agent-e2e.js
+
+      - name: Dung's log
+        if: failure()
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then cd dist; else cd "$TMPDIR"; fi
+          tail -n 60 dung-mcp-*/profile/engine.log || true

@@ -13,167 +13,23 @@
  * Needs Playwright (npm i -D playwright). Exits non-zero on any failure.
  */
 
-const { _electron: electron } = require('playwright');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { SLOW, check, exposeItems, finish, launch, profile, sleep, startServer, ui } = require('./lib/app-harness');
 
 const ROOT = path.resolve(__dirname, '..');
 const IS_WIN = process.platform === 'win32';
 const ARIA2C = path.join(ROOT, 'vendor', 'bin', IS_WIN ? 'aria2c.exe' : 'aria2c');
-const ELECTRON = require('electron'); // path to the binary when required from node
-
-let failures = 0;
-const results = [];
-function check(name, ok, detail = '') {
-  results.push({ name, ok });
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? `  — ${detail}` : ''}`);
-  if (!ok) failures += 1;
-}
-
-/* ---------- local server ---------- */
-
-const SLOW = Buffer.alloc(6 * 1024 * 1024, 7); // ~10s at 640 KB/s
-const SMALL = Buffer.alloc(40 * 1024, 3);
-
-function startServer() {
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://x');
-    const route = url.pathname.split('/')[1];
-
-    if (route === 'missing') {
-      res.writeHead(404);
-      return res.end('nope');
-    }
-    if (route === 'small') {
-      res.writeHead(200, { 'Content-Length': SMALL.length });
-      return res.end(SMALL);
-    }
-    if (route === 'nolen') {
-      // No Content-Length: size unknown until the end.
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-      let sent = 0;
-      const timer = setInterval(() => {
-        if (sent >= 512 * 1024) {
-          clearInterval(timer);
-          return res.end();
-        }
-        res.write(SMALL.subarray(0, 32 * 1024));
-        sent += 32 * 1024;
-      }, 60);
-      req.on('close', () => clearInterval(timer));
-      return undefined;
-    }
-
-    // slow (default): throttled, honours Range so resume works
-    let start = 0;
-    const range = /bytes=(\d+)-/.exec(req.headers.range || '');
-    if (range) start = Number(range[1]);
-    const body = SLOW.subarray(start);
-    res.writeHead(range ? 206 : 200, {
-      'Content-Length': body.length,
-      'Accept-Ranges': 'bytes',
-      ...(range ? { 'Content-Range': `bytes ${start}-${SLOW.length - 1}/${SLOW.length}` } : {}),
-    });
-    let i = 0;
-    const timer = setInterval(() => {
-      if (i >= body.length) {
-        clearInterval(timer);
-        return res.end();
-      }
-      res.write(body.subarray(i, i + 64 * 1024));
-      i += 64 * 1024;
-    }, 100);
-    req.on('close', () => clearInterval(timer));
-    return undefined;
-  });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
-}
-
-/* ---------- app harness ---------- */
-
-async function launch(home) {
-  const app = await electron.launch({
-    executablePath: ELECTRON,
-    args: [...(process.platform === 'linux' ? ['--no-sandbox'] : []), ROOT],
-    env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), APPDATA: path.join(home, 'AppData') },
-  });
-  const win = await app.firstWindow();
-  win.on('pageerror', (err) => check(`no page errors (${err.message})`, false));
-  await win.waitForFunction(() => document.querySelector('#engine-label').textContent === 'ready to roll', null, {
-    timeout: 20000,
-  });
-  return { app, win };
-}
-
-function profile() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dung-e2e-'));
-  const dl = path.join(home, 'Downloads');
-  fs.mkdirSync(dl);
-  const settings = JSON.stringify({ dir: dl, aria2Path: ARIA2C, connections: 1, split: 1, verifyDmg: false });
-  // userData folder name differs by platform / packaging; write all spellings.
-  for (const dir of [
-    path.join(home, '.config', 'dung'),
-    path.join(home, 'Library', 'Application Support', 'dung'),
-    path.join(home, 'AppData', 'dung'),
-  ]) {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'settings.json'), settings);
-  }
-  return { home, dl };
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function ui(win) {
-  const ev = (fn, arg) => win.evaluate(fn, arg);
-  return {
-    ev,
-    paste: (text) =>
-      ev((t) => {
-        const input = document.querySelector('#url-input');
-        input.value = t;
-        input.dispatchEvent(new Event('paste'));
-      }, text),
-    mode: () => ev(() => document.querySelector('.app').dataset.mode),
-    items: () => ev(() => window.__items || []),
-    banner: () =>
-      ev(() => {
-        const b = document.querySelector('#error-banner');
-        return b.hidden ? null : { text: document.querySelector('#error-text').textContent, note: b.classList.contains('is-note'), reveal: !document.querySelector('#error-reveal').hidden };
-      }),
-    conflictOpen: () => ev(() => !document.querySelector('#conflict-modal').hidden),
-    click: (selector) => ev((s) => document.querySelector(s).click(), selector),
-    waitFor: (fn, arg, timeout = 30000) => win.waitForFunction(fn, arg, { timeout }),
-    clearAll: async () => {
-      await ev(async () => {
-        for (const item of window.__items || []) await window.api.remove(item.gid);
-        await window.api.clearFinished();
-        document.querySelector('#error-banner').hidden = true;
-      });
-      await sleep(1500);
-    },
-  };
-}
-
-async function exposeItems(win) {
-  // Mirror the raw engine payload so checks can look at real state.
-  await win.evaluate(() => {
-    window.api.onUpdate((payload) => {
-      window.__items = payload.items || [];
-      window.__lastHistory = payload.history || [];
-    });
-  });
-}
 
 /* ---------- scenarios ---------- */
 
 async function main() {
   const server = await startServer();
   const base = `http://127.0.0.1:${server.address().port}`;
-  const { home, dl } = profile();
+  const { home, dl } = profile(ARIA2C);
   let { app, win } = await launch(home);
   await exposeItems(win);
   let u = ui(win);
@@ -485,6 +341,68 @@ async function main() {
   await u.ev(() => window.api.updateSettings({ suggestClipboard: true }));
   await u.clearAll();
 
+  // 20b. Video pages: the saved file is where yt-dlp says, whatever its extension
+  const fakeYtdlp = path.join(ROOT, 'scripts', 'fixtures', 'fake-yt-dlp.js');
+  if (!IS_WIN) {
+    await u.ev((p) => window.api.updateSettings({ ytdlpPath: p }), fakeYtdlp);
+    await u.paste('https://www.pinterest.com/pin/687854543117954142/');
+    await u.waitFor(() => (window.__items || []).some((i) => /687854543117954142/.test(i.name || '') && ['complete', 'error'].includes(i.status)), null, 20000).catch(() => {});
+    const pin = (await u.items()).find((i) => /687854543117954142/.test(i.name || ''));
+    check('a Pinterest video whose real extension differs still completes', pin && pin.status === 'complete' && files().includes('Fake%User-687854543117954142.webm'), JSON.stringify(pin && { s: pin.status, n: pin.name, e: pin.errorMessage }) + ' ' + JSON.stringify(files().filter((f) => /6878/.test(f))));
+    await u.paste('https://www.pinterest.com/pin/123456789000/');
+    await u.waitFor(() => (window.__items || []).some((i) => /123456789000/.test(i.name || '') && ['complete', 'error'].includes(i.status)), null, 20000).catch(() => {});
+    const empty = (await u.items()).find((i) => /123456789000/.test(i.name || ''));
+    check('yt-dlp succeeding without a file says why, not "exited with code 0"', empty && empty.status === 'error' && !/code 0/.test(empty.errorMessage || ''), JSON.stringify(empty && { s: empty.status, e: empty.errorMessage }));
+    await u.ev(() => window.api.updateSettings({ ytdlpPath: '' }));
+    await u.clearAll();
+  }
+
+  // 20c. Model weights are plain files: straight to aria2, no video probe
+  const sawProbe = [];
+  await win.exposeFunction('__probe', (x) => sawProbe.push(x));
+  await u.ev(() => window.api.onUpdate((x) => x.items.filter((i) => /weights/.test(i.name || '') && i.extractor).forEach((i) => window.__probe(i.name))));
+  await u.paste(`${base}/small/weights.safetensors`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === 'weights.safetensors' && i.status === 'complete'), null, 15000).catch(() => {});
+  check('model weights download directly, without the video helper', files().includes('weights.safetensors') && !sawProbe.length, JSON.stringify(sawProbe));
+  await u.clearAll();
+
+  // 20d. Any other file type works too: the server says what it is, and names it
+  await u.paste(`${base}/small/data.unheardof`);
+  await u.paste(`${base}/cdn/get?id=1`);
+  await u.waitFor(() => ['data.unheardof', '模型.weird'].every((n) => (window.__items || []).some((i) => i.name === n && i.status === 'complete')), null, 15000).catch(() => {});
+  check('an unknown file type downloads', files().includes('data.unheardof'));
+  check('a file behind a nameless redirect keeps its real name', files().includes('模型.weird'), JSON.stringify(files().filter((f) => /weird|5efed/.test(f))));
+
+  await u.paste(`${base}/cdn/%E7%94%B5%E5%BD%B1.mp4`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === '电影.mp4' && i.status === 'complete'), null, 15000).catch(() => {});
+  check('a known type behind a CDN hash keeps the link\'s name', files().includes('电影.mp4') && !files().some((f) => /9f86/.test(f)), JSON.stringify(files().filter((f) => /9f86|mp4/.test(f))));
+  await u.clearAll();
+  // A slow server shows a row meanwhile, and the row never blinks away.
+  await u.ev(() => {
+    window.__rows = [];
+    window.api.onUpdate((x) => window.__rows.push(x.items.filter((i) => /late|9f86/.test(i.name || '')).map((i) => i.status).join()));
+  });
+  await u.paste(`${base}/cdn/late.zip`);
+  await u.waitFor(() => (window.__items || []).some((i) => i.name === 'late.zip' && i.status === 'complete'), null, 20000).catch(() => {});
+  const rows = (await u.ev(() => window.__rows)).join('|').replace(/^\|+/, '');
+  check('a slow link shows one row from sniffing to done', /^probing\|/.test(rows) && !/\|\||,/.test(rows) && files().includes('late.zip'), rows);
+
+  // 20e. A web page is not saved as a file, and never pulls in the video helper
+  const filesBefore = files().length;
+  await u.paste(`${base}/page/article`);
+  await sleep(1500);
+  const pageNote = await u.banner();
+  check('a web page is explained, not downloaded', Boolean(pageNote && /web page, not a file/i.test(pageNote.text)) && files().length === filesBefore, JSON.stringify(pageNote));
+  check('the video helper is not fetched on a guess', !fs.existsSync(path.join(home, '.config', 'dung', 'bin')));
+  if (!IS_WIN) {
+    await u.ev((p) => window.api.updateSettings({ ytdlpPath: p }), fakeYtdlp);
+    await u.paste(`${base}/page/4242`);
+    await u.waitFor(() => (window.__items || []).some((i) => /4242/.test(i.name || '') && i.status === 'complete'), null, 15000).catch(() => {});
+    check('a web page is tried as a video once the helper is there', files().some((f) => /4242\.webm$/.test(f)));
+    await u.ev(() => window.api.updateSettings({ ytdlpPath: '' }));
+  }
+  await u.clearAll();
+
   // 21. DHT is bootstrapped; public trackers (opt-in) go to magnet links only
   const ariaArgs = execFileSync('ps', ['-eo', 'args']).toString().split('\n').find((l) => l.includes(ARIA2C) && l.includes('--enable-rpc')) || '';
   check('aria2 runs with DHT bootstrap nodes and a saved routing table',
@@ -557,8 +475,7 @@ async function main() {
 
   await app.close();
   server.close();
-  console.log(`\n${results.length - failures}/${results.length} passed`);
-  process.exit(failures ? 1 : 0);
+  finish();
 }
 
 main().catch((err) => {

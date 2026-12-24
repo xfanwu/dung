@@ -94,8 +94,8 @@ telemetry.
 - It never reads browser cookies and never asks for credentials.
 - Outbound requests are limited to: the URL you paste, the media host it points at, and
   `api.github.com` for update checks.
-- Local state is `settings.json`, `history.json`, and the aria2 session file in your app-support
-  folder. Nothing is reported anywhere; there is no server component.
+- Local state is `settings.json`, `history.json`, `ids.json`, the key for AI agents and the aria2 session
+  file in your app-support folder. Nothing is reported anywhere; there is no server component.
 
 YouTube is intentionally **not** supported. Its terms forbid downloading, and every workaround
 (cookies, accounts, headless browsers) requires tying your identity to the request. Rather than ship a
@@ -112,24 +112,34 @@ feature that half-works and leaks an account, the app declines the link outright
 
 ## Supported sites
 
-Routing is by shape, not by a hand-maintained whitelist:
+yt-dlp is a whitelist (`SUPPORTED` in `src/main/ytdlp.js`), never the fallback. Everything else is a file
+until the server says it is a web page:
 
 | Input | Backend |
 |---|---|
-| Direct file, magnet | aria2 |
+| Magnet, known file extension (including model weights) | aria2 |
+| Hugging Face file (`/resolve/`, or its `/blob/` page) | aria2, on the `/resolve/` address, keeping the file's name |
 | X / Twitter status | built-in resolver, then aria2 |
-| TikTok, Instagram | yt-dlp |
-| SoundCloud, Streamable, Dailymotion, and anything else yt-dlp knows | yt-dlp, discovered by probing |
-| A link that is not a media page | yt-dlp probe fails, falls back to aria2 |
+| TikTok, Instagram, Vimeo, Facebook, Twitch, Bilibili, Pinterest, SoundCloud, Streamable, Dailymotion | yt-dlp |
+| Anything else, answered with a file (any type) | aria2 |
+| Anything else, answered with a web page | explained in the banner; tried with yt-dlp only if it is already installed, otherwise offered |
 | YouTube | declined with a dialog |
 
-An unknown link shows a *sniffing it out…* row immediately (looping beetle, cancellable) while the probe
-runs; it never looks like the button did nothing. After 12 seconds the row says the source is slow,
+Every http(s) link except the listed video sites and X is looked at first by `src/main/peek.js`: a HEAD (2s),
+then a GET if HEAD fails or claims HTML. Only a response that really starts like HTML counts as a page. If the
+answer is unclear (error, timeout), the link goes to aria2, which reports the real problem.
+
+The same look decides the file name, because file hosts often redirect to a nameless CDN address: the
+`Content-Disposition` name (aria2 misses some), else the final address's name, else (when that is a hash or has
+no extension) the name in the pasted link, else an extension from the content type.
+
+A link that takes over half a second to answer, or goes to yt-dlp, shows a *sniffing it out…* row meanwhile
+(looping beetle, cancellable); it never looks like the button did nothing. While yt-dlp probes, after 12 seconds the row says the source is slow,
 and at 45 seconds it gives up — real sites routinely take 25–30 seconds to answer, so cutting earlier
 would break them.
 
-Because the router asks yt-dlp instead of matching hostnames, new sites generally work without a code
-change. yt-dlp is downloaded on demand with one click ("Add video support"). Some sites serve
+To support another video site, add its hostname to `SUPPORTED`. yt-dlp itself is fetched the first time a
+listed site is used, or with one click ("Add video support") for other pages. Some sites serve
 picture and sound as separate streams; if [ffmpeg](https://ffmpeg.org/) happens to be on your
 machine, Dung uses it to merge the best of both, and otherwise it takes the best single file that
 already has both — so videos download either way, with nothing extra to install.
@@ -138,6 +148,45 @@ Sites that require an account — Vimeo, parts of Facebook and Twitch — produc
 rather than a broken file. That is intentional: this app has no login.
 
 YouTube links are rejected with a dialog and never queued.
+
+## AI agents (MCP)
+
+Dung is a local [MCP](https://modelcontextprotocol.io) server. An agent starts it with Dung's own program, so
+no Node is needed:
+
+```json
+{ "mcpServers": { "dung": { "type": "stdio",
+  "command": "/Applications/Dung.app/Contents/MacOS/Dung",
+  "args": ["/Applications/Dung.app/Contents/Resources/app.asar/src/agent/stdio.js"],
+  "env": { "ELECTRON_RUN_AS_NODE": "1" } } } }
+```
+
+```
+agent ── stdin/stdout ── src/agent/stdio.js ── private socket ── Dung (window or --background) ── aria2, yt-dlp
+```
+
+- **The connector** (`src/agent/`) only passes messages on. When no Dung is running it starts one with
+  `--background`: no window, no Dock icon. That one quits a minute after its last download and last call, or when
+  nothing has come in for half an hour (it goes on the next time Dung runs). While "Restart to update" replaces
+  Dung, the file `updating` tells the connectors to wait instead of starting the old one.
+- **The socket** is `agent.sock` in the app data folder (a named pipe on Windows). Both sides first prove that they
+  know the key in `agent.key`, without sending it. Only the same user can read it. Nothing listens on the network.
+- **Tools** (`src/agent/tools.js`): `download`, `list_downloads`, `wait_for_downloads`, `pause_download`,
+  `resume_download`, `cancel_download`, `retry_download`, `set_speed_limit`. `wait_for_downloads` answers after
+  45 seconds by default, because many agents give up on a tool after a minute; they call it again.
+- **Ids stay valid.** aria2 gives a new id when a download is started anew (slow link, magnet, taken name, retry).
+  `ids.json` maps the old one to the new one.
+- **Limits** (`agent-folder.js`): only the home folder, the download folder and other drives; no hidden or
+  system folders. Links may come from a page that means harm, so for an agent Dung always picks the file name
+  itself (`placeFor` in `main.js`): never a path, never one that starts with a dot, never one that is taken. A
+  torrent names its files itself and gets a new folder. A file that turns out to be a torrent stays a file.
+- **Versions:** MCP `2026-07-28`, and the ones with a handshake back to `2024-11-05`. Written by hand in
+  `src/agent/protocol.js`; there are no runtime dependencies.
+- **Connect** (`agent-connect.js`) uses the `claude` and `codex` commands, and adds one entry to the JSON file of
+  Claude Desktop and Cursor. A file that isn't plain JSON is left alone.
+
+`DUNG_PROFILE=/some/folder` gives Dung another app data folder, and `DUNG_QUIT_AFTER_MS` shortens the idle time;
+the tests use both.
 
 ## Updates
 
@@ -192,8 +241,15 @@ src/main/resolvers/x.js        turns x.com/twitter.com status URLs into direct M
 src/main/updater.js            GitHub Releases check, asset selection, download
 src/main/ytdlp.js              extractor backend for DASH sites (TikTok, Instagram, …)
 src/main/routing.js            decides aria2 vs resolver vs yt-dlp vs decline
+src/main/peek.js               file or web page, and its real name? asks the server
 src/main/unsupported.js        sites the app declines, with a user-facing reason
 src/main/main.js               Electron main: window, IPC, settings/history, hdiutil verification
+src/main/background.js         closed window, running downloads: hide, finish, notify, quit
+src/main/agent-server.js       private socket for AI agents
+src/main/agent-actions.js      what an agent can do
+src/main/agent-folder.js       where an agent may save
+src/main/agent-connect.js      Settings → AI agents: Connect / Disconnect
+src/agent/*                    MCP server on stdin/stdout, started by the agent
 src/main/preload.js            contextBridge API — the renderer gets no Node access
 src/renderer/*                 vanilla HTML/CSS/JS, no bundler, no framework
 src/renderer/dung-progress.js  the <dung-progress> pixel beetle, a dependency-free web component
@@ -215,6 +271,10 @@ There is no test runner — the checks are real downloads through the real engin
 node scripts/smoke-engine.js                   # spawn, download, verify bytes, pause, resume, remove, shutdown
 node scripts/smoke-x.js                        # resolve a real X post, download it, check the MP4 header
 npm run test:ui                                # replay Home/lanes/finish/recovery flows in headless Chromium
+npm run test:motion                            # watch the beetle frame by frame: no leaps, no empty frames
+xvfb-run -a npm run test:edge                  # real app: retry, second copy, dropped files, closing and quitting mid-download
+xvfb-run -a npm run test:agent                 # AI agents: protocol, folders, connecting, then the real app without a window
+                                               # (DUNG_APP=… tests a packaged Dung)
 npm run test:app                               # the real app + bundled aria2 + a local server: 36 edge cases
                                                # (duplicates, conflicts, pause, cancel, 404, crash, relaunch…)
                                                # on Linux without a display: xvfb-run -a npm run test:app

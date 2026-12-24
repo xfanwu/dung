@@ -37,6 +37,11 @@ const check = (name, ok, extra='') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n
       updateSettings: (patch) => { window.__calls.push(['settings', patch]); return Promise.resolve({ dir: '/d', ...patch }); },
       onUpdate: sub('update'), onStatus: sub('status'), onUpdateStatus: sub('us'), onUpdateProgress: sub('up'),
       onOpenSettings: sub('os'), onView: sub('view'), onConflict: sub('conflict'), onVerify: sub('verify'), onLog: sub('log'),
+      onSettings: sub('settings'),
+      agents: () => Promise.resolve(window.__agents || { blocked: '', agents: [] }),
+      connectAgent: (id) => { window.__calls.push(['connect', id]); return id === 'cursor' ? Promise.reject(new Error("Error invoking remote method 'agents:connect': Error: /x/mcp.json can’t be read as plain JSON")) : Promise.resolve({ id, name: 'Claude Desktop', next: 'Quit Claude and open it again to use Dung.', command: '', connected: true }); },
+      disconnectAgent: (id) => { window.__calls.push(['disconnect', id]); return Promise.resolve({ id, name: 'Claude Desktop', next: '', command: '', connected: false }); },
+      copyAgentSetup: (id) => { window.__calls.push(['copy', id]); return Promise.resolve(); },
       onClipboardLink: sub('clip'), onTrashFailed: sub('trashfail'),
       trash: (p) => { window.__calls.push(['trash', p]); return Promise.resolve({ ok: true, token: 't1', delay: 7000 }); },
       untrash: (t) => { window.__calls.push(['untrash', t]); return Promise.resolve({ ok: true }); },
@@ -274,6 +279,86 @@ const check = (name, ok, extra='') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n
   await p.waitForTimeout(50);
   check('one click on the chip downloads it', (await ev(() => JSON.stringify(window.__calls.filter((c) => c[0] === 'add').at(-1)))) === '["add",["https://e.com/files/report.pdf"]]' && (await ev(() => window.__calls.filter((c) => c[0] === 'add').length)) === addsBefore + 1);
   check('...and the chip goes away', await ev(() => document.querySelector('#clip-chip').hidden));
+
+  // 23. One Escape closes one thing
+  await ev(() => { if (!document.querySelector('.app').classList.contains('door-open')) document.querySelector('#door-handle').click(); });
+  await ev(() => document.querySelector('#settings-btn').click());
+  check('the page behind a dialog cannot be tabbed into', await ev(() => document.querySelector('.app').inert));
+  await p.keyboard.press('Escape');
+  check('Escape closes Settings but leaves History open', (await ev(() => document.querySelector('#settings-modal').hidden)) && (await doorOpen()));
+  check('...and the page is usable again', !(await ev(() => document.querySelector('.app').inert)));
+
+  // 24. A click on a History button survives the updates that arrive meanwhile
+  await update([item('H', 'active', 10)], 500);
+  await p.waitForTimeout(600);
+  const cancel = await (await p.$('#list [data-action="remove"][data-gid="H"]')).boundingBox();
+  await p.mouse.move(cancel.x + cancel.width / 2, cancel.y + cancel.height / 2);
+  await p.mouse.down();
+  await update([item('H', 'active', 11, 100, { connections: 3 })], 500);
+  await p.mouse.up();
+  await p.waitForTimeout(30);
+  check('a click that spans an update still counts', (await ev(() => JSON.stringify(window.__calls.at(-1)))) === '["remove","H"]');
+  check('...and the row shows the new numbers', await ev(() => /11 B of 100 B/.test(document.querySelector('#list').textContent) && /threads 3/.test(document.querySelector('#list').textContent)));
+  await update([item('H', 'complete', 100)], 500);
+  check('...and the finished row has the finished buttons', (await ev(() => [...document.querySelectorAll('#list .item[data-key="H"] button')].map((b) => b.dataset.action).join())) === 'open,reveal,trash,remove', await ev(() => [...document.querySelectorAll('#list .item[data-key="H"] button')].map((b) => b.dataset.action).join()));
+  await p.keyboard.press('Escape');
+
+  // 25. Failures say why, and can be tried again
+  await ev(() => { window.api.retry = (g) => { window.__calls.push(['retry', g]); return Promise.resolve({ gids: [], jobs: [], pages: [{ url: 'https://e.com/x', tryVideo: false }] }); }; });
+  await update([item('X', 'active', 10)], 9000);
+  await update([item('X', 'error', 10, 100, { url: 'https://e.com/x', errorCode: 3, errorMessage: 'Resource not found' })], 9000);
+  check('a 404 says the link may have expired', /not found — the link may have expired/.test(await ev(() => document.querySelector('#current-meta').textContent)));
+  await ev(() => document.querySelector('#stage-actions [data-action="retry"]').click());
+  await p.waitForTimeout(50);
+  check('Try again retries it', (await ev(() => JSON.stringify(window.__calls.at(-1)))) === '["retry","X"]');
+  check('...and says so when the link turned into a web page', await ev(() => /web page, not a file/.test(document.querySelector('#error-text').textContent)));
+  await ev(() => hideError());
+
+  // 26. Unknown size never reads "of 0 B"
+  await update([item('N', 'active', 5e6, 0)], 9000);
+  const unsized = await ev(() => document.querySelector('#current-meta').textContent + ' | ' + document.querySelector('#list .item').textContent.replace(/\s+/g, ' '));
+  check('unknown size reads "so far", not "of 0 B"', /so far/.test(unsized) && !/[/of] 0 B/.test(unsized) && !/ETA/.test(unsized), unsized);
+
+  // 27. Dropping a file explains itself, and never replaces the page
+  const dropped = await ev(() => {
+    const data = new DataTransfer(); data.items.add(new File(['x'], 'a.torrent'));
+    const on = (node) => { const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }); node.dispatchEvent(drop); return drop.defaultPrevented; };
+    return { app: on(document.querySelector('.app')), behind: on(document.querySelector('#settings-modal')), text: document.querySelector('#error-text').textContent };
+  });
+  check('a dropped file is explained and never opened', dropped.app && dropped.behind && /links, not files/.test(dropped.text), JSON.stringify(dropped));
+  await ev(() => hideError());
+
+  // 28. Nothing to clear, no button
+  await update([], 9000); await update([], 9000);
+  check('Clear finished hides when there is nothing to clear', await ev(() => document.querySelector('#clear-btn').hidden));
+
+  // 29. AI agents in Settings
+  const agent = (id, name, more = {}) => ({ id, name, next: '', command: '', connected: false, ...more });
+  const openAgents = async (agents) => {
+    await ev((value) => { window.__agents = value; document.querySelector('#settings-done').click(); document.querySelector('#settings-btn').click(); }, agents);
+    await p.waitForTimeout(50);
+  };
+  const rows = () => ev(() => [...document.querySelectorAll('#agents-list li')].map((li) => [li.querySelector('strong').textContent, li.querySelector('em').textContent, li.querySelector('button').textContent, li.querySelector('em').classList.contains('is-bad')]));
+  const press = async (n) => { await ev((i) => document.querySelectorAll('#agents-list button')[i].click(), n); await p.waitForTimeout(50); };
+  await openAgents({ blocked: '', agents: [agent('claude-code', 'Claude Code', { command: 'claude mcp add x' }), agent('claude-desktop', 'Claude Desktop'), agent('cursor', 'Cursor')] });
+  let list = await rows();
+  check('Settings lists the agents found, and any other', list.map((one) => one[0]).join() === 'Claude Code,Claude Desktop,Cursor,Any other agent' && list.map((one) => one[2]).join() === 'Copy command,Connect,Connect,Copy setup', JSON.stringify(list));
+  if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}-list.png` });
+  await press(1);
+  list = await rows();
+  check('Connect says what to do next', list[1][1] === 'Connected. Quit Claude and open it again to use Dung.' && list[1][2] === 'Disconnect', JSON.stringify(list[1]));
+  check('...and keeps the keyboard focus', await ev(() => document.activeElement === document.querySelectorAll('#agents-list button')[1]));
+  await press(2);
+  list = await rows();
+  check('a failure is explained in its row and can be tried again', list[2][3] === true && list[2][1] === '/x/mcp.json can’t be read as plain JSON' && list[2][2] === 'Connect', JSON.stringify(list[2]));
+  if (process.env.SHOT) { await ev(() => document.querySelector('.agents').scrollIntoView()); await p.screenshot({ path: `${process.env.SHOT}-after.png` }); }
+  await press(1);
+  check('Disconnect', (await rows())[1][2] === 'Connect');
+  await press(0); await press(3);
+  check('Copy command and Copy setup', JSON.stringify(await ev(() => window.__calls.filter((c) => c[0] === 'copy'))) === '[["copy","claude-code"],["copy",""]]' && (await rows())[3][2] === 'Copied');
+  await openAgents({ blocked: 'Move Dung to the Applications folder first.', agents: [agent('cursor', 'Cursor')] });
+  check('a Dung without a fixed place says so instead', (await rows()).length === 0 && (await ev(() => document.querySelector('#agents-note').textContent)) === 'Move Dung to the Applications folder first.');
+  await ev(() => document.querySelector('#settings-done').click());
 
   // 11. Escape closes unsupported modal
   await ev(() => showUnsupported());

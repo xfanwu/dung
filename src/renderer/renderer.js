@@ -66,6 +66,23 @@ function escapeHtml(value = '') {
     .replace(/"/g, '&quot;');
 }
 
+// Some servers never say how big the file is.
+const sizeUnknown = (item) => item.status === 'probing' || (item.status === 'active' && !item.totalLength);
+
+// Whole percent for bars and text. 100 is only ever a finished download: at
+// 99.6% the beetle must not start celebrating.
+function percentOf(item) {
+  if (item.status === 'complete') return 100;
+  if (!item.totalLength) return 0;
+  return Math.min(99, Math.floor((item.completedLength / item.totalLength) * 100));
+}
+
+function sizeSoFar(item, joiner) {
+  return item.totalLength
+    ? `${bytes(item.completedLength)} ${joiner} ${bytes(item.totalLength)}`
+    : `${bytes(item.completedLength)} so far`;
+}
+
 /* ---------- rows ---------- */
 
 /* Dung language: status words speak beetle. Buttons stay plain (Open, Pause,
@@ -102,10 +119,7 @@ const STATUS_LABEL = {
 };
 
 function liveRow(item) {
-  const percent = item.totalLength
-    ? Math.min(100, (item.completedLength / item.totalLength) * 100)
-    : 0;
-
+  const percent = percentOf(item);
   const status = item.status === 'active' ? 'active' : item.status;
   const label = STATUS_LABEL[status] || status;
 
@@ -114,18 +128,18 @@ function liveRow(item) {
     parts.push(item.slow ? WORDS.sniffingSlow : WORDS.sniffing);
   } else if (status === 'active') {
     parts.push(`${bytes(item.downloadSpeed)}/s`);
-    parts.push(`${bytes(item.completedLength)} of ${bytes(item.totalLength)}`);
-    parts.push(`ETA ${eta(item.totalLength - item.completedLength, item.downloadSpeed)}`);
+    parts.push(sizeSoFar(item, 'of'));
+    if (item.totalLength) parts.push(`ETA ${eta(item.totalLength - item.completedLength, item.downloadSpeed)}`);
   } else if (status === 'waiting') {
     parts.push(WORDS.inLineLong);
     if (item.totalLength) parts.push(bytes(item.totalLength));
   } else if (status === 'paused') {
-    parts.push(`${Math.round(percent)}% of ${bytes(item.totalLength)}`);
+    parts.push(item.totalLength ? `${percent}% of ${bytes(item.totalLength)}` : sizeSoFar(item));
   } else if (status === 'complete') {
     parts.push(item.missing ? WORDS.goneMeta : bytes(item.totalLength));
     if (!item.missing && item.avgSpeed) parts.push(speedLine(item));
   } else {
-    parts.push(shortError(item.errorMessage) || `error code ${item.errorCode}`);
+    parts.push(failure(item));
   }
 
   const buttons = [];
@@ -136,13 +150,16 @@ function liveRow(item) {
     buttons.push(`<button class="mini" data-action="resume" data-gid="${item.gid}">Resume</button>`);
   }
   if (status === 'complete' || status === 'error') {
+    if (status === 'error' && item.url) {
+      buttons.push(`<button class="mini strong" data-action="retry" data-gid="${item.gid}">Try again</button>`);
+    }
     if (item.missing) {
       if (item.url) buttons.push(`<button class="mini strong" data-action="again" ${fileAttrs(item)}>Download again</button>`);
     } else {
       if (item.path && status === 'complete') {
         buttons.push(`<button class="mini strong" data-action="open" ${fileAttrs(item)}>Open</button>`);
       }
-      if (item.path) {
+      if (item.path && status === 'complete') {
         buttons.push(`<button class="mini" data-action="reveal" ${fileAttrs(item)}>Show in folder</button>`);
       }
       if (item.path && status === 'complete') {
@@ -171,12 +188,12 @@ function liveRow(item) {
   }
 
   return `
-    <div class="item" data-status="${status}">
+    <div class="item" data-key="${item.gid}" data-status="${status}">
       <div class="item-top">
         <span class="name" title="${escapeHtml(item.path || item.name)}">${escapeHtml(item.name)}</span>
-        <span class="meta">${escapeHtml(parts.join(' · '))}</span>
+        <span class="meta" title="${escapeHtml(status === 'error' ? item.errorMessage : '')}">${escapeHtml(parts.join(' · '))}</span>
       </div>
-      ${status === 'complete' ? '' : `<div class="bar"><i style="width:${percent.toFixed(1)}%"></i></div>`}
+      ${status === 'complete' ? '' : `<div class="bar"><i style="width:${percent}%"></i></div>`}
       <div class="item-bottom">
         ${badge}
         <span class="spacer"></span>
@@ -208,7 +225,7 @@ function historyRow(entry) {
   const meta = [entry.missing ? WORDS.goneMeta : bytes(entry.size), entry.missing ? '' : speedLine(entry), when].filter(Boolean).join(' · ');
 
   return `
-    <div class="item" data-status="complete"${entry.missing ? ' data-missing="true"' : ''}>
+    <div class="item" data-key="h:${entry.id}" data-status="complete"${entry.missing ? ' data-missing="true"' : ''}>
       <div class="item-top">
         <span class="name" title="${escapeHtml(entry.path)}">${escapeHtml(entry.name)}</span>
         <span class="meta">${escapeHtml(meta)}</span>
@@ -240,7 +257,8 @@ const LANE_LINGER = 8000; // a finished lane stays this long, then folds away
 const tracker = {
   status: new Map(), // gid -> last seen status
   finishedAt: new Map(), // gid -> when we saw it finish (fresh finishes only)
-  added: new Map(), // gid -> first time we saw it
+  added: new Map(), // gid -> order we first saw it in (higher = newer)
+  count: 0,
 };
 
 function trackItems(items) {
@@ -249,7 +267,10 @@ function trackItems(items) {
   for (const item of items) {
     live.add(item.gid);
     const before = tracker.status.get(item.gid);
-    if (!tracker.added.has(item.gid)) tracker.added.set(item.gid, now);
+    if (!tracker.added.has(item.gid)) {
+      // A download that takes over from another row keeps that row's place.
+      tracker.added.set(item.gid, tracker.added.get(item.from) || (tracker.count += 1));
+    }
     if (DONE.includes(item.status) && !DONE.includes(before) && !tracker.finishedAt.has(item.gid)) {
       tracker.finishedAt.set(item.gid, now);
     }
@@ -264,11 +285,11 @@ function trackItems(items) {
   }
 }
 
+const newestFirst = (a, b) => (tracker.added.get(b.gid) || 0) - (tracker.added.get(a.gid) || 0);
+
 function runningItems() {
   // Newest first, so the big beetle follows what you just pasted.
-  return state.items
-    .filter((item) => RUNNING.includes(item.status))
-    .sort((a, b) => (tracker.added.get(b.gid) || 0) - (tracker.added.get(a.gid) || 0));
+  return state.items.filter((item) => RUNNING.includes(item.status)).sort(newestFirst);
 }
 
 function lastFinished() {
@@ -302,14 +323,13 @@ function laneMeta(item) {
   if (item.status === 'probing') return WORDS.sniffing;
   if (item.status === 'paused') return WORDS.resting;
   if (item.status === 'complete') return item.missing ? WORDS.gone : WORDS.home;
-  if (item.status === 'error') return shortError(item.errorMessage) || WORDS.dropped;
-  const pct = item.totalLength ? Math.floor((item.completedLength / item.totalLength) * 100) : 0;
-  return item.downloadSpeed ? `${pct}%  ·  ${bytes(item.downloadSpeed)}/s` : `${pct}%`;
+  if (item.status === 'error') return failure(item);
+  const amount = item.totalLength ? `${percentOf(item)}%` : bytes(item.completedLength);
+  return item.downloadSpeed ? `${amount}  ·  ${bytes(item.downloadSpeed)}/s` : amount;
 }
 
 function laneActions(item) {
   const gid = item.gid;
-  const path = escapeHtml(item.path || '');
   if (item.status === 'complete' && item.missing) {
     return (item.url ? `<button class="mini strong" data-action="again" ${fileAttrs(item)}>Download again</button>` : '') +
       `<button class="mini quiet" data-action="remove" data-gid="${gid}" title="Dismiss">✕</button>`;
@@ -323,20 +343,29 @@ function laneActions(item) {
       `<button class="mini quiet" data-action="remove" data-gid="${gid}" title="Cancel">✕</button>`;
   }
   const title = item.status === 'error' || item.status === 'complete' ? 'Dismiss' : 'Cancel';
-  return `<button class="mini quiet" data-action="remove" data-gid="${gid}" title="${title}">✕</button>`;
+  const retry = item.status === 'error' && item.url ? `<button class="mini strong" data-action="retry" data-gid="${gid}">Try again</button>` : '';
+  return `${retry}<button class="mini quiet" data-action="remove" data-gid="${gid}" title="${title}">✕</button>`;
 }
 
 function renderLanes(items) {
   const host = $('#lanes');
-  const shown = items.slice(0, MAX_LANES);
+  // Fixed order, so a lane never moves because another one finished: the row
+  // under the cursor must stay the row that gets clicked.
+  const shown = items.slice(0, MAX_LANES).sort(newestFirst);
   const keep = new Set(shown.map((item) => item.gid));
+  const laneOf = (gid) => host.querySelector(`.lane[data-gid="${CSS.escape(gid)}"]`);
+
+  for (const item of shown) {
+    const before = item.from && !laneOf(item.gid) && laneOf(item.from);
+    if (before) before.dataset.gid = item.gid;
+  }
 
   for (const lane of [...host.children]) {
     if (!keep.has(lane.dataset.gid)) lane.remove();
   }
 
   shown.forEach((item, index) => {
-    let lane = host.querySelector(`.lane[data-gid="${CSS.escape(item.gid)}"]`);
+    let lane = laneOf(item.gid);
     if (!lane) {
       lane = document.createElement('div');
       lane.className = 'lane';
@@ -354,6 +383,7 @@ function renderLanes(items) {
     name.textContent = item.name;
     name.title = item.path || item.name;
     lane.querySelector('.lane-meta').textContent = laneMeta(item);
+    lane.querySelector('.lane-meta').title = item.status === 'error' ? item.errorMessage : '';
     const actions = laneActions(item);
     const slot = lane.querySelector('.lane-actions');
     if (slot.dataset.html !== actions) {
@@ -362,17 +392,12 @@ function renderLanes(items) {
     }
 
     const bar = lane.querySelector('dung-progress');
-    if (item.status === 'probing') {
-      bar.setAttribute('indeterminate', '');
-    } else {
-      bar.removeAttribute('indeterminate');
-      const done = item.status === 'complete';
-      bar.value = done ? 100 : item.totalLength ? Math.round((item.completedLength / item.totalLength) * 100) : 0;
-    }
+    bar.toggleAttribute('indeterminate', sizeUnknown(item));
+    bar.value = percentOf(item);
     // A lane that appears mid-download starts where the download already is.
     if (lane.isNew && lane.isConnected && typeof bar.jump === 'function') {
       lane.isNew = false;
-      if (item.status !== 'probing') bar.jump(bar.value);
+      bar.jump(bar.value);
     }
     bar.setAttribute('aria-label', `${item.name} progress`);
   });
@@ -388,10 +413,10 @@ function stageMeta(item) {
     if (item.missing) return `${bytes(item.totalLength)} · ${WORDS.goneMeta}`;
     return item.avgSpeed ? `${bytes(item.totalLength)} · avg ${bytes(item.avgSpeed)}/s in ${duration(item.activeMs)}` : bytes(item.totalLength);
   }
-  if (item.status === 'error') return shortError(item.errorMessage) || WORDS.dropped;
+  if (item.status === 'error') return failure(item);
   if (item.status === 'paused') return WORDS.resting;
 
-  const parts = [`${bytes(item.completedLength)} / ${bytes(item.totalLength)}`];
+  const parts = [sizeSoFar(item, '/')];
   if (item.downloadSpeed) parts.push(`${bytes(item.downloadSpeed)}/s`);
   if (item.totalLength && item.downloadSpeed) {
     parts.push(`ETA ${eta(item.totalLength - item.completedLength, item.downloadSpeed)}`);
@@ -403,21 +428,10 @@ function stageMeta(item) {
 
 const progressBar = $('#progress');
 
-function setProgress(mode, progress = 0) {
-  if (!progressBar) return;
-  progressBar.dataset.state = mode;
-
-  if (mode === 'probing') {
-    progressBar.setAttribute('indeterminate', '');
-    progressBar.removeAttribute('value');
-    return;
-  }
-
-  progressBar.removeAttribute('indeterminate');
-  progressBar.value = Math.round(Math.max(0, Math.min(1, progress)) * 100);
-
-  if (mode === 'idle') progressBar.setAttribute('no-label', '');
-  else progressBar.removeAttribute('no-label');
+function setProgress(item) {
+  progressBar.toggleAttribute('indeterminate', Boolean(item) && sizeUnknown(item));
+  progressBar.toggleAttribute('no-label', !item);
+  progressBar.value = item ? percentOf(item) : 0;
 }
 
 function updateStage() {
@@ -431,6 +445,9 @@ function updateStage() {
     othersLink.hidden = extra <= 0;
     othersLink.textContent = `+${extra} more`;
     $('.app').dataset.mode = 'lanes';
+    // The big beetle is out of sight and falls behind; when it is back it has
+    // to snap to its download, not run after it.
+    delete progressBar.dataset.gid;
     return;
   }
   $('#lanes').innerHTML = '';
@@ -448,13 +465,13 @@ function updateStage() {
   // different one (or back to idle), snap instead of rolling backwards.
   const gid = item ? item.gid : '';
   if (progressBar.dataset.gid !== gid) {
+    const sameDownload = item && item.from && item.from === progressBar.dataset.gid;
     progressBar.dataset.gid = gid;
-    const start = item && item.status === 'complete' ? 100 : item && item.totalLength ? Math.round((item.completedLength / item.totalLength) * 100) : 0;
-    if (typeof progressBar.jump === 'function') progressBar.jump(start);
+    if (!sameDownload) progressBar.jump(item ? percentOf(item) : 0);
   }
+  setProgress(item);
 
   if (!item) {
-    setProgress('idle', 0);
     $('#current-name').textContent = '';
     $('#current-meta').textContent = '';
     setHtml($('#current-badges'), '');
@@ -462,21 +479,10 @@ function updateStage() {
     return;
   }
 
-  const mode =
-    item.status === 'probing'
-      ? 'probing'
-      : item.status === 'complete'
-        ? 'done'
-        : item.status === 'error'
-          ? 'error'
-          : 'walking';
-
-  const progress = item.status === 'complete' ? 1 : item.totalLength ? item.completedLength / item.totalLength : 0;
-  setProgress(mode, progress);
-
   $('#current-name').textContent = item.name;
   $('#current-name').title = item.path || item.name;
   $('#current-meta').textContent = stageMeta(item);
+  $('#current-meta').title = item.status === 'error' ? item.errorMessage : '';
 
   const label = item.missing ? WORDS.gone : STATUS_LABEL[item.status] || item.status;
   let badges = `<span class="badge${item.missing ? ' gone' : ''}">${label}</span>`;
@@ -501,8 +507,45 @@ function setHtml(node, html) {
   node.innerHTML = html;
 }
 
+/* The list changes several times a second while something downloads. Writing
+   it anew each time threw away the button under the cursor: a click that had
+   just begun was lost, and so were hover and keyboard focus. So bring the page
+   in line with the new HTML and leave everything that is the same alone. */
+const keyOf = (node) => (node.dataset && (node.dataset.key || node.dataset.action)) || '';
+
+function patchHtml(host, html) {
+  const next = document.createElement('template');
+  next.innerHTML = html;
+  patchChildren(host, next.content);
+}
+
+function patchChildren(host, next) {
+  const wanted = [...next.childNodes];
+  const keyed = new Map([...host.children].filter(keyOf).map((child) => [keyOf(child), child]));
+  wanted.forEach((node, index) => {
+    const here = host.childNodes[index] || null;
+    const old = keyOf(node) ? keyed.get(keyOf(node)) : here;
+    if (!old || old.nodeName !== node.nodeName || keyOf(old) !== keyOf(node)) {
+      host.insertBefore(node, here);
+      return;
+    }
+    if (old !== here) host.insertBefore(old, here);
+    patchNode(old, node);
+  });
+  while (host.childNodes.length > wanted.length) host.lastChild.remove();
+}
+
+function patchNode(old, node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (old.data !== node.data) old.data = node.data;
+    return;
+  }
+  for (const { name, value } of node.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  for (const { name } of [...old.attributes]) if (!node.hasAttribute(name)) old.removeAttribute(name);
+  patchChildren(old, node);
+}
+
 function stageActions(item) {
-  const path = escapeHtml(item.path || '');
   const gid = item.gid;
   if (item.status === 'complete' && item.missing) {
     return (
@@ -519,7 +562,10 @@ function stageActions(item) {
     );
   }
   if (item.status === 'error') {
-    return `<button class="ghost" data-action="remove" data-gid="${gid}">Dismiss</button>`;
+    return (
+      (item.url ? `<button class="primary" data-action="retry" data-gid="${gid}">Try again</button>` : '') +
+      `<button class="link-btn" data-action="remove" data-gid="${gid}">Dismiss</button>`
+    );
   }
   const canPause = item.extractor !== 'yt-dlp' && ['active', 'waiting'].includes(item.status);
   return (
@@ -593,8 +639,9 @@ function renderNow() {
   const historyOnly = state.history.filter((entry) => !livePaths.has(entry.path));
 
   const rows = [...state.items.map(liveRow), ...historyOnly.map(historyRow)];
-  $('#list').innerHTML = rows.join('');
+  patchHtml($('#list'), rows.join(''));
   $('#empty').hidden = rows.length > 0;
+  $('#clear-btn').hidden = !state.history.length && !state.items.some((item) => DONE.includes(item.status));
 
   const liveSpeed = state.items.reduce(
     (sum, item) => sum + (item.status === 'active' ? item.downloadSpeed : 0),
@@ -709,6 +756,11 @@ async function runAction(event) {
   try {
     if (action === 'pause') await window.api.pause(gid);
     if (action === 'resume') await window.api.resume(gid);
+    if (action === 'retry') {
+      button.disabled = true;
+      if (state.ui.historyOpen) showView('home');
+      reportAdded(await window.api.retry(gid));
+    }
     if (action === 'remove') {
       userRemoved.add(gid);
       await window.api.remove(gid);
@@ -740,13 +792,14 @@ async function runAction(event) {
     }
     if (action === 'again' && button.dataset.url) {
       if (state.ui.historyOpen) showView('home');
-      await window.api.add([button.dataset.url], { again: true });
+      reportAdded(await window.api.add([button.dataset.url], { again: true }));
     }
     if (action === 'forget') {
       state.history = await window.api.forgetHistory(id);
       render();
     }
   } catch (err) {
+    button.disabled = false;
     showError(err.message);
   }
 }
@@ -809,7 +862,7 @@ $('#clip-x').addEventListener('click', hideClip);
 document.addEventListener('paste', (event) => {
   const target = event.target;
   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-  if (document.querySelector('.modal-scrim:not([hidden])')) return;
+  if (openDialog()) return;
   const text = event.clipboardData && event.clipboardData.getData('text');
   if (!text) return;
   event.preventDefault();
@@ -832,7 +885,9 @@ appEl.addEventListener('dragenter', (event) => {
   dragDepth += 1;
   appEl.classList.add('dragging');
 });
-appEl.addEventListener('dragover', (event) => event.preventDefault());
+// Anywhere, dialogs included: the browser would open the dropped file instead.
+document.addEventListener('dragover', (event) => event.preventDefault());
+document.addEventListener('drop', (event) => event.preventDefault());
 appEl.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) appEl.classList.remove('dragging');
@@ -843,7 +898,10 @@ appEl.addEventListener('drop', (event) => {
   endDrag();
   if (state.ui.historyOpen) showView('home');
   const text = event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text');
-  if (!text) return;
+  if (!text) {
+    if (event.dataTransfer.files.length) showError('Dung takes links, not files. Drop or paste the link of what you want to download.');
+    return;
+  }
   $('#url-input').value = text.trim();
   submit();
 });
@@ -881,26 +939,31 @@ async function submit() {
   hideError();
 
   try {
-    const result = await window.api.add(urls, {});
-    if (result && Array.isArray(result.conflicts)) {
-      result.conflicts.forEach(queueConflict);
-    }
-    if (result && result.skipped && result.skipped.length) {
-      showUnsupported();
-    }
-    const startedNothing = result && !(result.gids || []).length && !(result.jobs || []).length;
-    if (startedNothing && result.already && result.already.length) {
-      const have = result.already[0];
-      showNote(`You already have “${have.name}” — it’s in the burrow.`, have.path);
-      againUrls = result.already.map((entry) => entry.url);
-      $('#note-again').hidden = false;
-    } else if (startedNothing && result.duplicates && result.duplicates.length) {
-      showNote('Already rolling — that link is downloading.');
-    }
+    reportAdded(await window.api.add(urls, {}));
   } catch (err) {
     showError(err.message);
-    input.value = raw;
+    // Give the link back, unless something else is being typed by now.
+    if (!input.value) input.value = raw;
     syncAddBtn();
+  }
+}
+
+// Whatever started a download (paste, Try again, Download again…), say what
+// happened to the links that did not simply start.
+function reportAdded(result) {
+  if (!result) return;
+  const some = (list) => Array.isArray(list) && list.length > 0;
+  if (some(result.conflicts)) result.conflicts.forEach(queueConflict);
+  if (some(result.skipped)) showUnsupported();
+  if (some(result.pages)) showPages(result.pages);
+  if (some(result.gids) || some(result.jobs)) return;
+  if (some(result.already)) {
+    const have = result.already[0];
+    showNote(`You already have “${have.name}” — it’s in the burrow.`, have.path);
+    againUrls = result.already.map((entry) => entry.url);
+    $('#note-again').hidden = false;
+  } else if (some(result.duplicates)) {
+    showNote('Already rolling — that link is downloading.');
   }
 }
 
@@ -919,9 +982,39 @@ function shortError(message) {
   return `"${name}" already exists - delete or move it, then retry`;
 }
 
+// Why a download failed, in words that help. The downloader's own message
+// stays in the tooltip and in the activity log.
+const FAILURES = {
+  2: 'the server stopped answering',
+  3: 'not found — the link may have expired',
+  4: 'not found — the link may have expired',
+  6: 'the connection dropped',
+  9: 'not enough disk space',
+  16: 'can’t write to the download folder',
+  17: 'can’t write to the download folder',
+  18: 'can’t write to the download folder',
+  19: 'can’t find that site — check the link and your internet',
+  23: 'the link goes round in circles',
+  24: 'the site wants you to sign in first',
+  29: 'the server is busy — try again later',
+};
+
+function failure(item) {
+  const message = item.errorMessage || '';
+  if (FAILURES[item.errorCode]) return FAILURES[item.errorCode];
+  if (/Failed to establish connection|Network problem/i.test(message)) return 'can’t reach the server';
+  const status = (/status=(\d{3})/.exec(message) || [])[1];
+  if (status === '403') return 'the server said no (403) — the link may have expired';
+  if (status) return `the server answered with an error (${status})`;
+  return shortError(message) || WORDS.dropped;
+}
+
 function describeError(message) {
   // Errors thrown in main arrive wrapped: "Error invoking remote method 'x': Error: …".
   const text = String(message || '').replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '');
+  if (/Unrecognized URI|unsupported protocol/i.test(text)) {
+    return { text: 'Dung can’t open that kind of link. Links that start with https:// or magnet: work.', reveal: '' };
+  }
   const match = text.match(FILE_EXISTS);
   if (!match) return { text, reveal: '' };
 
@@ -947,19 +1040,33 @@ function showError(message) {
   clearTimeout(errorTimer);
   errorTimer = setTimeout(hideError, 8000);
 
-  const needsYtdlp = /yt-dlp not found/i.test(message);
-  if (needsYtdlp) {
-    $('#error-text').textContent = 'This link is a video page. Add free video support to save it.';
-  }
-  $('#install-ytdlp').hidden = !needsYtdlp;
+  $('#install-ytdlp').hidden = true; // only showPages() offers it
 }
 
 $('#error-reveal').addEventListener('click', () => {
   if (errorRevealPath) window.api.reveal(errorRevealPath);
 });
 
+// The link opens a web page, so there is no file to save. If the video helper
+// isn't here yet, offer it, then try the same links again.
+let pageUrls = [];
+
+function showPages(pages) {
+  const retry = pages.filter((page) => page.tryVideo).map((page) => page.url);
+  showError(
+    retry.length
+      ? 'That link is a web page, not a file. If there’s a video on it, add free video support and Dung will try again.'
+      : 'That link is a web page, not a file. Copy the link of the download button instead.'
+  );
+  pageUrls = retry;
+  $('#install-ytdlp').hidden = !retry.length;
+}
+
 $('#install-ytdlp').addEventListener('click', async () => {
   const button = $('#install-ytdlp');
+  const retry = pageUrls;
+  pageUrls = [];
+  clearTimeout(errorTimer); // keep the banner up while it installs
   button.disabled = true;
   button.textContent = 'Installing…';
   try {
@@ -967,6 +1074,9 @@ $('#install-ytdlp').addEventListener('click', async () => {
     if (result.ok) {
       $('#error-banner').hidden = true;
       state.settings.ytdlpPath = result.binary;
+      if (retry.length) {
+        reportAdded(await window.api.add(retry, {}));
+      }
     } else {
       $('#error-text').textContent = result.error;
     }
@@ -996,7 +1106,9 @@ let trashToken = '';
 $('#note-undo').addEventListener('click', async () => {
   const token = trashToken;
   hideError();
-  if (token) await window.api.untrash(token);
+  if (!token) return;
+  const result = await window.api.untrash(token);
+  if (result && !result.ok) showNote('Too late to undo here — you can still get it back from the Trash.');
 });
 
 window.api.onTrashFailed(({ error }) => showError(`Couldn’t move it to the Trash: ${error}`));
@@ -1005,8 +1117,7 @@ $('#note-again').addEventListener('click', async () => {
   hideError();
   if (!urls.length) return;
   try {
-    const result = await window.api.add(urls, { again: true });
-    if (result && Array.isArray(result.conflicts)) result.conflicts.forEach(queueConflict);
+    reportAdded(await window.api.add(urls, { again: true }));
   } catch (err) {
     showError(err.message);
   }
@@ -1033,14 +1144,25 @@ $('#clear-btn').addEventListener('click', async () => {
   }
 });
 
+/* ---------- dialogs ---------- */
+
+const openDialog = () => document.querySelector('.modal-scrim:not([hidden])');
+
+// While a dialog is open the page behind it can't be tabbed into.
+function setDialog(dialog, open) {
+  dialog.hidden = !open;
+  $('.app').inert = Boolean(openDialog());
+}
+
 /* ---------- settings ---------- */
 
 const settingsModal = $('#settings-modal');
 
 function openSettings() {
-  if (!settingsModal.hidden) return;
+  if (openDialog()) return;
   fillSettingsForm();
-  settingsModal.hidden = false;
+  refreshAgents();
+  setDialog(settingsModal, true);
   $('.settings-modal').focus();
 }
 
@@ -1060,6 +1182,82 @@ function fillSettingsForm() {
   $('#set-ytdlp').value = state.settings.ytdlpPath || '';
   updateConnHint();
   refreshToolStatus();
+}
+
+/* ---------- AI agents ---------- */
+
+const AGENTS_NOTE = $('#agents-note').textContent;
+
+async function refreshAgents() {
+  let found;
+  try {
+    found = await window.api.agents();
+  } catch {
+    return;
+  }
+  $('#agents-note').textContent = found.blocked || AGENTS_NOTE;
+  $('#agents-list').replaceChildren(
+    ...(found.blocked ? [] : [...found.agents.map((agent) => agentRow(agent)), otherAgentRow()])
+  );
+}
+
+function agentItem(name, note, button, bad = false) {
+  const item = document.createElement('li');
+  item.className = 'option';
+  const text = document.createElement('span');
+  text.className = 'option-text';
+  const title = document.createElement('strong');
+  title.textContent = name;
+  const line = document.createElement('em');
+  line.setAttribute('role', 'status');
+  line.textContent = note;
+  line.classList.toggle('is-bad', bad);
+  text.append(title, line);
+  item.append(text, button);
+  return item;
+}
+
+function miniButton(label, action) {
+  const button = document.createElement('button');
+  button.className = 'mini';
+  button.textContent = label;
+  button.addEventListener('click', action);
+  return button;
+}
+
+function copyButton(label, id) {
+  const button = miniButton(label, async () => {
+    await window.api.copyAgentSetup(id);
+    button.textContent = 'Copied';
+    setTimeout(() => { button.textContent = label; }, 2000);
+  });
+  return button;
+}
+
+const otherAgentRow = () => agentItem('Any other agent', 'Paste this into its MCP settings.', copyButton('Copy setup', ''));
+
+function agentRow(agent, note = agent.connected ? 'Connected.' : 'Found on this computer.', bad = false) {
+  if (agent.command && !agent.connected) {
+    return agentItem(agent.name, 'Paste this command into a terminal to connect it.', copyButton('Copy command', agent.id));
+  }
+  const { connected, id, name } = agent;
+  const swap = (fresh) => {
+    item.replaceWith(fresh);
+    fresh.querySelector('button').focus();
+  };
+  const button = miniButton(connected ? 'Disconnect' : 'Connect', async () => {
+    button.disabled = true;
+    button.textContent = connected ? 'Disconnecting…' : 'Connecting…';
+    try {
+      const now = await (connected ? window.api.disconnectAgent(id) : window.api.connectAgent(id));
+      swap(agentRow(now, now.connected ? `Connected. ${now.next}` : undefined));
+    } catch (err) {
+      swap(agentRow(agent, describeError(err.message).text, true));
+    }
+  });
+  button.setAttribute('aria-label', `${button.textContent} ${name}`);
+  const item = agentItem(name, note, button, bad);
+  return item;
 }
 
 // Says what auto-detect found (or why a typed path isn't used).
@@ -1088,7 +1286,7 @@ async function refreshToolStatus() {
 
 function closeSettings() {
   if (settingsModal.hidden) return;
-  settingsModal.hidden = true;
+  setDialog(settingsModal, false);
   $('#settings-btn').focus();
 }
 
@@ -1125,7 +1323,7 @@ function showNextConflict() {
   activeConflict = conflictQueue.shift();
   $('#conflict-name').textContent = activeConflict.name;
   $('#conflict-name').title = activeConflict.path || activeConflict.name;
-  conflictModal.hidden = false;
+  setDialog(conflictModal, true);
   $('#conflict-cancel').focus();
 }
 
@@ -1141,7 +1339,7 @@ async function resolveConflict(action) {
 
   const conflict = activeConflict;
   activeConflict = null;
-  conflictModal.hidden = true;
+  setDialog(conflictModal, false);
 
   try {
     await window.api.resolveConflict(conflict.id, action);
@@ -1164,12 +1362,12 @@ conflictModal.addEventListener('click', (event) => {
 function showUnsupported() {
   $('#modal-text').textContent =
     "YouTube downloading is not supported due to restrictions from YouTube's side.";
-  $('#modal').hidden = false;
+  setDialog($('#modal'), true);
   $('#modal-ok').focus();
 }
 
 function hideModal() {
-  $('#modal').hidden = true;
+  setDialog($('#modal'), false);
 }
 
 $('#modal-ok').addEventListener('click', hideModal);
@@ -1317,12 +1515,15 @@ document.addEventListener('keydown', (event) => {
 
   if (!conflictModal.hidden) return;
 
+  // preventDefault marks the key as used: one Escape closes one thing.
   if (event.key === 'Escape' && !$('#modal').hidden) {
+    event.preventDefault();
     hideModal();
     return;
   }
 
   if (event.key === 'Escape' && !settingsModal.hidden) {
+    event.preventDefault();
     closeSettings();
     return;
   }
@@ -1424,6 +1625,9 @@ function withGrace(items) {
   const now = Date.now();
   const present = new Set(items.map((item) => item.gid));
   for (const item of items) lastSeen.set(item.gid, { item, at: now });
+  // Not gone but carried on under a new id (a magnet's info, a slow link's
+  // "sniffing" row): keeping both would show one download as two.
+  for (const item of items) if (item.from && !present.has(item.from)) lastSeen.delete(item.from);
   const kept = [];
   for (const [gid, seen] of lastSeen) {
     if (present.has(gid)) continue;
@@ -1446,6 +1650,12 @@ window.api.onUpdate((payload) => {
 window.api.onStatus((status) => {
   state.engine = status.info || state.engine;
   setEngine(status);
+});
+
+// Changed by an AI agent.
+window.api.onSettings((settings) => {
+  state.settings = settings;
+  if (!settingsModal.hidden) fillSettingsForm();
 });
 
 window.api.onUpdateStatus(applyUpdateStatus);
@@ -1541,6 +1751,7 @@ handle.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented) return;
   const mod = event.metaKey || event.ctrlKey;
   if (mod && event.key === ']') {
     event.preventDefault();
@@ -1548,7 +1759,7 @@ document.addEventListener('keydown', (event) => {
   } else if (mod && event.key === '[') {
     event.preventDefault();
     showView('home');
-  } else if (event.key === 'Escape' && state.ui.historyOpen && document.querySelector('.modal-scrim:not([hidden])') === null) {
+  } else if (event.key === 'Escape' && state.ui.historyOpen && !openDialog()) {
     showView('home');
   }
 });

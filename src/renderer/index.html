@@ -114,7 +114,7 @@
         </button>
         <div id="door-body" class="door-body" inert>
           <h2 class="door-title">History</h2>
-          <section id="list" class="list" aria-live="polite"></section>
+          <section id="list" class="list"></section>
           <p id="empty" class="empty">Nothing rolled in yet.</p>
           <div class="history-footer">
             <button id="clear-btn" class="link-btn">Clear finished</button>
@@ -190,6 +190,12 @@
               <input id="set-verify" type="checkbox" class="switch" />
             </label>
           </div>
+
+          <section class="agents" aria-labelledby="agents-title">
+            <h3 id="agents-title">AI agents</h3>
+            <p id="agents-note">Let an AI agent on this computer download with Dung, without opening the window. It can’t overwrite or delete your files.</p>
+            <ul id="agents-list" class="option-list"></ul>
+          </section>
 
           <details class="advanced">
             <summary>Advanced</summary>

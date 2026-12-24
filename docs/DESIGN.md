@@ -152,7 +152,7 @@ a button (`aria-expanded`), ⌘] / ⌘[ open and close, Esc closes. Whatever is 
 | `.mini` | Small grey fill | Row actions in History and lanes; `.mini.strong` = black, `.mini.quiet` = icon-only |
 | `.badge` | Tiny uppercase outline | Status; `.ok` black, `.bad` red |
 | `.switch` | iOS-style toggle | Boolean settings |
-| `.option` / `.option-list` | Rounded list of label + control | Plain-language settings |
+| `.option` / `.option-list` | Rounded list of label + control | Plain-language settings, AI agents (one row per agent, `.mini` button; the row's second line says what happened) |
 | `<dung-progress>` | Pixel beetle | Progress. `scale="4"` on Home, `scale="2" no-label` in lanes |
 
 ---
@@ -164,9 +164,10 @@ a button (`aria-expanded`), ⌘] / ⌘[ open and close, Esc closes. Whatever is 
 | Mode | When | Shows |
 |---|---|---|
 | `idle` | Nothing running | Wordmark, beetle at rest, big paste box, "Just press ⌘V" hint |
-| `active` | One download, or the one that just finished | File name + meta, big beetle, Pause/Cancel — or **Open** / Show in folder / Done, which stay until Done or a new download |
+| `active` | One download, or the one that just finished | File name + meta, big beetle, Pause/Cancel — or **Open** / Show in folder / Done, which stay until Done or a new download. A failed one shows why and **Try again** |
 | `lanes` | Two or more live downloads | Up to **3** lanes (name, meta, ✕, small beetle), then "+N more" → History. Finished lanes show **Open** for 8s |
 | `.needs-setup` (class) | The bundled downloader (aria2) is missing or keeps crashing — rare, since it ships in the app | A **Quick fix** recovery card above a faded paste box: one plain sentence, one button ("Fix it" on Windows, "Get Dung again" on Mac). Raw errors only under "What went missing?" |
+| No window | The window was closed while something was downloading | Nothing on screen but the Dock icon (Mac) or a tray icon (Windows, Linux). One notification when everything is done, then Dung quits; after a failure it stays so the reason can be read |
 | History door (`.door-open`, class) | The list-icon tab at mid-right is clicked or dragged, or ⌘] | History slides over Home like a sliding wardrobe door (live and saved files with Open / Show in folder / ✕); Home dims behind it and keeps running. The tab tucks inside the door's edge as › to slide back (also ⌘[ or Esc) |
 
 ---
@@ -193,7 +194,16 @@ Tokens on `:root`:
   push content) and drop in 8px; **lanes** and
   **stage buttons** fade up with a 40ms stagger.
 - **Buttons** press to `scale(.96)`.
-- The beetle animates itself; don't add CSS animation to `<dung-progress>`.
+- The beetle animates itself; don't add CSS animation to `<dung-progress>`. Its position is a
+  promise about progress, so it never moves for any other reason:
+  - it rolls forward to a new value, and **snaps** (`jump()`) whenever it starts showing a
+    different download or was out of sight;
+  - with no number to show (`indeterminate`: sniffing, unknown size) it rolls on the spot
+    while pebbles slide by;
+  - finishing from far away (a tiny file) sweeps the trail and fades it to the end;
+  - 100% is only for a finished download: running ones stop at 99 (`percentOf()`).
+- A download that continues under a new id carries `from` (the id it replaces), so its lane,
+  place and beetle carry over. Lanes stay in the order they were added.
 - Everything is disabled under `prefers-reduced-motion: reduce` (the beetle then jumps
   straight to its value).
 
